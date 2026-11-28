@@ -1,6 +1,6 @@
 ---
 name: android-emulator-skill
-version: 0.9.0
+version: 0.10.0
 description: Use when a task needs an Android emulator or device driven from the shell, such as building an Android app with Gradle and reading its errors, launching it, seeing what is on screen, tapping and typing by label, reading logcat, crashes or ANRs, auditing accessibility, or creating, booting and resetting emulators. Scripts over adb, uiautomator and the Gradle wrapper that answer in a few lines instead of raw dumps.
 ---
 
@@ -77,7 +77,7 @@ python3 "$SKILL_DIR/scripts/build_and_test.py" --project .
 python3 "$SKILL_DIR/scripts/build_and_test.py" --get-errors build-20251028-143052-1a2b3c4d
 ```
 
-## Scripts (v0.9.0)
+## Scripts (v0.10.0)
 
 Each entry: what the script is for, one command to start from, its flags, and a link to
 its detail (modes, output, failures). Read the detail file before a mode you have not used.
@@ -338,16 +338,18 @@ claude plugin install android-emulator-skill@fluxxion82
 git clone https://github.com/fluxxion82/android-emulator-skill ~/src/android-emulator-skill
 
 # Personal installation
+mkdir -p ~/.claude/skills
 ln -s ~/src/android-emulator-skill/android-emulator-skill/skills/android-emulator-skill ~/.claude/skills/android-emulator-skill
 
 # Project installation
+mkdir -p .claude/skills
 ln -s ~/src/android-emulator-skill/android-emulator-skill/skills/android-emulator-skill .claude/skills/android-emulator-skill
 ```
 
 ## Documentation
 
-- **SKILL.md** (this file) - the loop, the script index with every flag, and the
-  failure contract
+- **SKILL.md** (this file) - the loop, the script index with each script's flags, and
+  the failure contract
 - **README.md** - short orientation for humans
 - **examples/** - complete automation workflows (ships with the package)
 - **references/** - one file per script (its modes, output and failures), and

@@ -9,7 +9,7 @@
       "name": "android-emulator-skill",
       "source": "./android-emulator-skill",
       "description": "Scripts for building, testing and driving Android apps on an emulator or device: semantic UI navigation from the accessibility hierarchy, Gradle builds and tests with errors on demand, log, crash and ANR triage, accessibility audits, and emulator lifecycle management.",
-      "version": "0.9.0"
+      "version": "0.10.0"
     }
   ]
 }

@@ -88,9 +88,11 @@ somewhere of your own, then link that directory into place:
 git clone https://github.com/fluxxion82/android-emulator-skill ~/src/android-emulator-skill
 
 # Personal: available in every project
+mkdir -p ~/.claude/skills
 ln -s ~/src/android-emulator-skill/android-emulator-skill/skills/android-emulator-skill ~/.claude/skills/android-emulator-skill
 
 # Project-local: commit it, or add it to .gitignore
+mkdir -p .claude/skills
 ln -s ~/src/android-emulator-skill/android-emulator-skill/skills/android-emulator-skill .claude/skills/android-emulator-skill
 ```
 
@@ -174,8 +176,8 @@ What this compares, and what it does not:
 
 | What the agent loads | bytes | tokens (estimate) |
 |---|---:|---:|
-| `SKILL.md` | 32,593 | ~8,148 |
-| `SKILL.md` plus its largest reference file | 77,726 | ~19,432 |
+| `SKILL.md` | 32,654 | ~8,164 |
+| `SKILL.md` plus its largest reference file | 77,787 | ~19,447 |
 | `SKILL.md` at v0.9.0, with no reference files beside it | 156,541 | ~39,135 |
 
 To reproduce it from a checkout:
@@ -216,7 +218,7 @@ That prints these tables and one more, of screenshot sizes at each `--size` pres
 
 ## Documentation
 
-- `android-emulator-skill/skills/android-emulator-skill/SKILL.md` — what an agent loads: the loop, the script index with every flag, and the failure contract.
+- `android-emulator-skill/skills/android-emulator-skill/SKILL.md` — what an agent loads: the loop, the script index with each script's flags, and the failure contract.
 - `android-emulator-skill/skills/android-emulator-skill/references/` — one file per script (modes, output, failures), and `known-gaps.md`, what the skill does not do yet.
 - [`CHANGELOG.md`](CHANGELOG.md) — release history.
 - [`docs/`](docs/) — topic notes on adb, test patterns, accessibility and troubleshooting.
