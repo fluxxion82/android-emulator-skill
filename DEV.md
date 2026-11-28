@@ -55,7 +55,9 @@ A new script gets both of these in the same change:
 
 **Every flag goes in the `- Options:` bullet in `SKILL.md`.** An agent picks its flag from the file
 it has loaded, not from `--help`, so a flag documented only in a reference file counts as
-undocumented and fails `test_every_flag_a_script_accepts_is_documented_or_excused`.
+undocumented and fails `test_every_flag_a_script_accepts_is_documented_or_excused`. Two are
+excused today, by name, in that test's `UNDOCUMENTED_OK`: `privacy_manager`'s `--scenario` and
+`--step`, labels echoed into its output.
 
 Packaged Markdown is read by guards that refuse what they cannot place, code blocks included: a
 link is `[text](relative/path)` or an http(s) URL and nothing else, `]:` appears nowhere (so no
@@ -179,6 +181,9 @@ pytest tests/
 #    "What it costs" section again and put it in place of the old one;
 #    tests/test_public_face.py fails until the section is the script's output:
 #    `python tests/measure_costs.py --readme`, run as that section shows
+# 1c. CHANGELOG.md: write the release's entry under `## vX.Y.Z`, above the others, and add
+#    the tag to RELEASES_WRITTEN_HERE in tests/test_packaging_contract.py; the suite fails
+#    while the first entry is not the version pyproject.toml states
 # 2. Commit, tag, push
 git commit -am "chore: bump version to X.Y.Z"
 git tag vX.Y.Z && git push origin main --tags

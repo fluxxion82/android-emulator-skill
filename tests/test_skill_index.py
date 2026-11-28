@@ -3,7 +3,7 @@
 Until v0.10.0 SKILL.md was the complete reference: 156,541 bytes, loaded on
 every task, more than a six-screen walk's raw dumps cost. Now it holds what an
 agent needs before it has chosen a script -- the loop, one entry per script with
-every flag, the failure contract -- and each script's detail is a file under
+each script's flags, the failure contract -- and each script's detail is a file under
 `references/`, opened when needed.
 
 A split like that fails quietly. A flag moves to a reference file and the agent,
@@ -152,6 +152,15 @@ def frontmatter_problems(skill_md: str) -> list[str]:
     return problems
 
 
+# The frontmatter's version line as the file has it today, so the mutations below
+# need no edit when the version moves (two of them named 0.9.0 and went stale).
+_VERSION_LINE = next(
+    line
+    for line in SKILL_MD.read_text(encoding="utf-8").splitlines(keepends=True)
+    if line.startswith("version: ")
+)
+
+
 def test_the_frontmatter_is_yaml_with_a_name_a_version_and_a_description():
     skill_md, _ = _documents()
     assert not frontmatter_problems(skill_md)
@@ -161,13 +170,13 @@ def test_the_frontmatter_is_yaml_with_a_name_a_version_and_a_description():
     ("old", "new"),
     [
         ("driven from the shell, such as", "driven from the shell: such as"),
-        ("version: 0.9.0\n", "version: 0.9\n"),
+        (_VERSION_LINE, "version: 0.9\n"),
         ("name: android-emulator-skill\n", ""),
         ("description: Use when", "description:\n  - Use when"),
         ("description: Use when", "summary: x\ndescription: Use when"),
         ("description: Use when", 'description: "first\\rsecond" #'),
         ("description: Use when", 'description: "first\\u2028second" #'),
-        ("version: 0.9.0\n", "version: 0.9.0\nname: other\n"),
+        (_VERSION_LINE, _VERSION_LINE + "name: other\n"),
     ],
     ids=[
         "a colon in the description",
@@ -977,7 +986,7 @@ def test_the_sentence_guard_refuses_a_promise_not_every_script_keeps(old, new):
 def reference_options_problems(name: str, markdown: str) -> list[str]:
     """No reference file declares options: the label `Options:` appears nowhere in one.
 
-    The index has every flag, and a flag declared in a reference file does not
+    The index has a script's flags, and a flag declared in a reference file does not
     count as documented (`test_a_flag_documented_only_in_a_reference_is_undocumented`).
     A second declaration could only repeat the index or disagree with it, so
     none is allowed, and that is asked of the whole text -- any bullet marker,

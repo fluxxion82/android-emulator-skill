@@ -3,9 +3,82 @@
 Release history of the Android Emulator Skill. The entries for v0.9.0 and
 v0.8.0 were moved here from the skill's `SKILL.md` (its "Status & Roadmap"
 section) word for word; their figures and their "above" / "below" are as that
-file stood at v0.9.0 (f9ab727). Earlier releases are described in the release
-notes on GitHub. What the skill does not do yet is kept with the skill, in
+file stood at v0.9.0 (f9ab727). Entries from v0.10.0 on were written here.
+Earlier releases are described in the release notes on GitHub. What the
+skill does not do yet is kept with the skill, in
 `android-emulator-skill/skills/android-emulator-skill/references/known-gaps.md`.
+
+## v0.10.0
+
+**v0.10.0 — the front door.** Two agents install the skill with a check behind
+each, the file an agent loads on every task is under 32 KiB, and the figures in
+the README are a script's output. One loop-closer was added to `navigator`.
+
+- **SKILL.md is an index (#75, #76).** 156,541 bytes at v0.9.0, 32,654 now; a
+  test holds it to 32,768. It keeps rooted invocation and device selection,
+  Quick Start, the loop, one entry per script with its flags (all but two
+  labels of `privacy_manager`, `--scenario` and `--step`, which a test excuses
+  by name), requirements, install, platform limitations and Failures. Each script's explanation moved
+  to a file of its own under `references/` (33 files) and the known gaps to
+  `references/known-gaps.md`; all of them ship with the skill and are linked
+  from SKILL.md. Release history moved to this file, which stays in the repository.
+  The repository's four topic documents moved from `references/` to `docs/`.
+- **Codex is a supported agent (#78, #79).** It installs from
+  `.agents/plugins/marketplace.json` and
+  `android-emulator-skill/.codex-plugin/plugin.json`.
+  `python tests/verify_install.py` installs the plugin with each agent's own
+  CLI (Codex, Claude Code) into an empty home and compares what arrived with
+  the plugin directory. It refuses a CLI at any version but the one
+  `agent-cli-pins.txt` pins (`@openai/codex@0.170.0`,
+  `@anthropic-ai/claude-code@2.1.322`), and `release.yml` waits for it. It
+  installs from a local checkout: an install from GitHub is not what it runs.
+- **`navigator --wait-for TEXT` and `--tap --expect TEXT` (#82).** The first
+  reads the screen until the text is on it; the second sends one tap, waits
+  the same way and prints the screen that followed. `--timeout S` (default 30,
+  from 3 to 600) is one budget, counted from the first read or tap: finding
+  the target, the tap, every dump and every pause. Finding out which device
+  is attached comes before it, and a command given to adb can run past it when
+  adb stalls; `references/navigator.md` says which and by how much. Three
+  answers: found (exit 0), not observed (exit 1, with the last screen read),
+  could not read the screen (exit 1). After a tap, both of those failures say
+  the tap was sent. A device that goes away is exit 3 and a bad combination of
+  flags exit 2, as everywhere. Each dump is stopped on the device by the
+  device's own `timeout`; what a device without that command answers was not
+  recorded.
+- **The commands the scripts print are rooted (#77).** `--help` examples,
+  `screen_mapper`'s hint lines, the ANR summary's Drill line and the routers'
+  `--json` examples are `python3 "$SKILL_DIR/scripts/<name>" <arguments>`
+  (`bash` for `android_health_check.sh`). They were bare relative
+  invocations, a file-not-found for an installed plugin. In an ANR summary
+  that lists clusters, the Drill line no longer ends `[--cluster N]`: a line
+  under it reads `(one cluster: add --cluster N)`.
+- **The README's figures are measured (#74, #83).** `tests/measure_costs.py`
+  replays recorded screens through `screen_mapper` and `navigator` and reports
+  the size of each answer beside the raw dump. The README's "What it costs"
+  section is `python tests/measure_costs.py --readme` character for character,
+  and a test compares them. Tokens are bytes divided by four, an estimate.
+- **README, site and example (#83).** The README states a status, a support
+  matrix with one row per agent that has an install check, and the install
+  commands per agent. The site names both agents and no longer says
+  "production-ready"; `pages.yml` runs the suite before it deploys.
+  `examples/login_flow_example.sh` is the loop around `--wait-for` and
+  `--tap --expect`, with no sleeps, and a test runs it against recordings.
+- **Release gates (#78, #79, #80, #81).** The Codex manifest is the fifth
+  versioned file. Both version gates run `tests/check_versions.py`, which
+  reads `pyproject.toml` as TOML, the manifests as JSON and SKILL.md's
+  frontmatter by a grammar of its own, stricter than YAML: three plain fields,
+  one to a line. The `package` job checks the zip it is about
+  to upload (`tests/check_release_zip.py`), and it is the only job whose token
+  may write the release asset. Every workflow lists its permissions.
+- **Smaller changes to scripts.** `navigator`: a selector given a blank value
+  is a usage error (exit 2), where `--find-exact ""` beside `--find-text`
+  switched the text filter off; a negative `--index` is bounded (#82). A dump answered
+  `Killed` is retried and named, and the "could not get idle state" error no
+  longer advises disabling animations, which did not help on the recorded
+  screen (#82). `test_recorder --start`: two sessions started in the same
+  second could draw one id and the second ended `[Errno 17] File exists`; the
+  id is drawn again (#74). Where a router has a suggestion for a verb it does
+  not know, it is the verb, not a command (#77).
 
 ## v0.9.0
 

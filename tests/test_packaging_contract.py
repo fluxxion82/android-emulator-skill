@@ -3208,6 +3208,11 @@ MOVED_RELEASE_NOTES = {
 }
 V0_9_0_COMMIT = "f9ab727"
 
+# The entries written in this file, newest first; they sit above the moved ones.
+# A release adds its tag here, and `newest_entry_problems` fails a version that
+# was moved without one.
+RELEASES_WRITTEN_HERE = ["v0.10.0"]
+
 
 def _release_body(changelog: str, release: str) -> bytes:
     return (section(changelog, release).strip("\n") + "\n").encode("utf-8")
@@ -3217,12 +3222,45 @@ def test_the_changelog_holds_the_releases_that_left_skill_md():
     """History moved; it was not deleted, shortened or retyped on the way."""
     changelog = CHANGELOG.read_text(encoding="utf-8")
     headings = [line for line in prose_lines(changelog) if line.startswith("## ")]
-    assert headings == [f"## {release}" for release in MOVED_RELEASE_NOTES]
+    assert headings == [
+        f"## {release}" for release in (*RELEASES_WRITTEN_HERE, *MOVED_RELEASE_NOTES)
+    ]
 
     for release, (size, digest) in MOVED_RELEASE_NOTES.items():
         body = _release_body(changelog, release)
         assert len(body) == size, release
         assert hashlib.sha256(body).hexdigest() == digest, release
+
+
+def newest_entry_problems(changelog: str, version: str) -> list[str]:
+    """The first release heading is the version the project states, and has an entry."""
+    headings = [line for line in prose_lines(changelog) if line.startswith("## ")]
+    wanted = f"## v{version}"
+    if not headings or headings[0] != wanted:
+        return [f"CHANGELOG.md's first entry is {headings[:1]}, not [{wanted!r}]"]
+    if not section(changelog, f"v{version}").strip():
+        return [f"{wanted} has nothing under it"]
+    return []
+
+
+def test_the_version_the_project_states_has_the_newest_changelog_entry():
+    """A version bump without its entry fails here, before a release can be cut."""
+    project = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    version = project["project"]["version"]
+    changelog = CHANGELOG.read_text(encoding="utf-8")
+    assert newest_entry_problems(changelog, version) == []
+
+    # Controls, on documents built here: the real one's text is not searched for
+    # a heading, which a fenced `## v...` line in an entry would also be.
+    built = "# Changelog\n\n## v2.0.0\n\n- an entry\n\n## v1.0.0\n\n- an older one\n"
+    assert newest_entry_problems(built, "2.0.0") == []
+    assert newest_entry_problems(built, "2.0.1"), "a version moved without its entry"
+    assert newest_entry_problems(built, "1.0.0"), "the entry is there, in second place"
+    bare = built.replace("- an entry\n\n", "")
+    assert bare != built and newest_entry_problems(bare, "2.0.0"), "a heading alone"
+    fenced = built.replace("## v2.0.0\n", "```text\n## v2.0.0\n```\n")
+    assert fenced != built and newest_entry_problems(fenced, "2.0.0"), "a heading in a fence"
+    assert newest_entry_problems("# Changelog\n", "2.0.0"), "no entry at all"
 
 
 def test_the_moved_release_notes_are_the_ones_skill_md_held_at_v0_9_0():
@@ -3466,6 +3504,168 @@ def test_the_clone_fallback_installs_a_directory_that_is_actually_a_skill(doc):
             f"{doc.name} installs {source!r}, which resolves to {relative or '.'!r} in this "
             f"repository -- and there is no SKILL.md there, so Claude Code loads nothing"
         )
+
+
+# The clone fallback as each document shows it: one fenced block, written out
+# here, compared whole and run. A first guard read the fenced lines for a
+# `mkdir -p` before each `ln -s` and credited one that sat in another fence;
+# a block written out has no other fence to read.
+_CLONE = (
+    "git clone https://github.com/fluxxion82/android-emulator-skill ~/src/android-emulator-skill"
+)
+_LINK = "ln -s ~/src/android-emulator-skill/android-emulator-skill/skills/android-emulator-skill "
+CLONE_FALLBACK = {
+    "README.md": "\n".join(
+        [
+            _CLONE,
+            "",
+            "# Personal: available in every project",
+            "mkdir -p ~/.claude/skills",
+            _LINK + "~/.claude/skills/android-emulator-skill",
+            "",
+            "# Project-local: commit it, or add it to .gitignore",
+            "mkdir -p .claude/skills",
+            _LINK + ".claude/skills/android-emulator-skill",
+        ]
+    ),
+    "SKILL.md": "\n".join(
+        [
+            "# As a plugin (preferred; updating is then two commands -- see README.md)",
+            "claude plugin marketplace add fluxxion82/android-emulator-skill",
+            "claude plugin install android-emulator-skill@fluxxion82",
+            "",
+            "# From a clone: the skill is the INNER directory (this file's own), not the",
+            "# repository root, so clone the repo and link that directory into place.",
+            _CLONE,
+            "",
+            "# Personal installation",
+            "mkdir -p ~/.claude/skills",
+            _LINK + "~/.claude/skills/android-emulator-skill",
+            "",
+            "# Project installation",
+            "mkdir -p .claude/skills",
+            _LINK + ".claude/skills/android-emulator-skill",
+        ]
+    ),
+}
+# The section of SKILL.md that holds the block, and the fenced lines it has
+# before it (Environment Setup): with the block's, all the section fences.
+# README.md's fenced lines are all written out already, in
+# tests/test_public_face.py.
+CLONE_FALLBACK_SECTION = {
+    "SKILL.md": (
+        "Installation",
+        [
+            "# 1. Install Android SDK (via Android Studio or command line tools)",
+            "# Download from: https://developer.android.com/studio",
+            "",
+            "# 2. Set environment variables",
+            "export ANDROID_HOME=$HOME/Library/Android/sdk  # macOS",
+            "export PATH=$PATH:$ANDROID_HOME/platform-tools",
+            "export PATH=$PATH:$ANDROID_HOME/emulator",
+            "",
+            "# 3. Verify installation",
+            "adb version",
+            "emulator -version",
+        ],
+    )
+}
+
+
+def clone_fallback_problems(markdown: str, name: str) -> list[str]:
+    """The document holds its clone fallback as the one `bash` block written out.
+
+    Whole text, fence lines included, so a line moved to another fence is a
+    different document. What the block does is not read here; it is run, below.
+    """
+    block = CLONE_FALLBACK[name]
+    problems = []
+    if markdown.count(f"```bash\n{block}\n```\n") != 1:
+        problems.append(f"{name} does not hold its clone fallback as the block written out")
+    if name in CLONE_FALLBACK_SECTION:
+        title, before = CLONE_FALLBACK_SECTION[name]
+        if code_lines(section(markdown, title)) != [*before, *block.splitlines()]:
+            problems.append(f"{name}'s {title} section fences other lines than those written out")
+    return problems
+
+
+def _run_clone_fallback(block: str, root: Path) -> tuple[subprocess.CompletedProcess, Path, Path]:
+    """Run a block under bash in an empty home and an empty project.
+
+    `git clone` is stood in for by a link to this checkout's package directory
+    at the destination, and `claude` by a command that does nothing: the lines
+    under test are the ones that make directories and links.
+    """
+    home, project, shims = root / "home", root / "project", root / "shims"
+    for directory in (home, project, shims):
+        directory.mkdir(parents=True)
+    (shims / "git").write_text(
+        "#!/bin/sh\n"
+        '[ "$1" = clone ] && [ $# -eq 3 ] || exit 64\n'
+        'mkdir -p "$3" && ln -s "$PACKAGE" "$3/android-emulator-skill"\n',
+        encoding="utf-8",
+    )
+    (shims / "claude").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    for shim in shims.iterdir():
+        shim.chmod(0o755)
+    run = subprocess.run(
+        ["bash", "-e", "-c", block],
+        cwd=project,
+        env={
+            "HOME": str(home),
+            "PATH": f"{shims}:/usr/bin:/bin",
+            "PACKAGE": str(REPO_ROOT / "android-emulator-skill"),
+        },
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    return run, home, project
+
+
+@pytest.mark.parametrize("doc", [README, SKILL_MD], ids=["repo", "skill"])
+def test_the_clone_fallback_is_the_block_written_out(doc):
+    markdown = doc.read_text(encoding="utf-8")
+    assert clone_fallback_problems(markdown, doc.name) == []
+
+    # Controls: a line gone, and the same line moved to a fence of its own
+    # just above the block (each control shows it changed what it meant to).
+    block = CLONE_FALLBACK[doc.name]
+    for line in ("mkdir -p ~/.claude/skills\n", "mkdir -p .claude/skills\n"):
+        assert markdown.count(line) == 1 and block.count(line) == 1, line
+        gone = markdown.replace(line, "")
+        assert line not in gone and clone_fallback_problems(gone, doc.name), line
+
+        fence = f"```text\n{line}```\n\n"
+        moved = markdown.replace(f"```bash\n{block}", fence + f"```bash\n{block.replace(line, '')}")
+        assert fence in moved and moved.count(line) == 1, line
+        assert clone_fallback_problems(moved, doc.name), line
+
+
+@pytest.mark.parametrize("name", sorted(CLONE_FALLBACK))
+def test_the_clone_fallback_works_in_a_home_that_never_held_a_skill(name, tmp_path):
+    """`ln -s` into `~/.claude/skills` failed where nothing had made that directory."""
+    block = CLONE_FALLBACK[name]
+    run, home, project = _run_clone_fallback(block, tmp_path / "as-written")
+    assert run.returncode == 0, run.stderr
+    for installed in (home, project):
+        assert (installed / ".claude" / "skills" / "android-emulator-skill" / "SKILL.md").is_file()
+
+    # Controls: the block as it was, and with either directory left unmade.
+    controls = (
+        ("mkdir -p ~/.claude/skills\n", "mkdir -p .claude/skills\n"),
+        ("mkdir -p ~/.claude/skills\n",),
+        ("mkdir -p .claude/skills\n",),
+    )
+    for number, gone in enumerate(controls):
+        without = block
+        for line in gone:
+            assert without.count(line) == 1, line
+            without = without.replace(line, "")
+        run, _, _ = _run_clone_fallback(without, tmp_path / f"control-{number}")
+        assert run.returncode != 0, gone
+        assert "No such file or directory" in run.stderr, run.stderr
 
 
 def test_the_clone_url_points_at_this_repositorys_owner():

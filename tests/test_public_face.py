@@ -423,10 +423,12 @@ README_OTHER_CODE = (
     "git clone https://github.com/fluxxion82/android-emulator-skill ~/src/android-emulator-skill",
     "",
     "# Personal: available in every project",
+    "mkdir -p ~/.claude/skills",
     "ln -s ~/src/android-emulator-skill/android-emulator-skill/skills/android-emulator-skill "
     "~/.claude/skills/android-emulator-skill",
     "",
     "# Project-local: commit it, or add it to .gitignore",
+    "mkdir -p .claude/skills",
     "ln -s ~/src/android-emulator-skill/android-emulator-skill/skills/android-emulator-skill "
     ".claude/skills/android-emulator-skill",
     "export ANDROID_HOME=$HOME/Library/Android/sdk        # macOS example",
