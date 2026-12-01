@@ -63,6 +63,12 @@ the README are a script's output. One loop-closer was added to `navigator`.
   "production-ready"; `pages.yml` runs the suite before it deploys.
   `examples/login_flow_example.sh` is the loop around `--wait-for` and
   `--tap --expect`, with no sleeps, and a test runs it against recordings.
+- **The clone install makes its directory (#84).** The fallback in the README
+  and in SKILL.md linked the skill into `~/.claude/skills` or `.claude/skills`
+  without making it, and `ln -s` failed with "No such file or directory" in a
+  home or project that had never held a skill. Each block begins with
+  `mkdir -p`. The tests write both blocks out, compare them whole with the
+  documents and run them under bash in an empty home.
 - **Release gates (#78, #79, #80, #81).** The Codex manifest is the fifth
   versioned file. Both version gates run `tests/check_versions.py`, which
   reads `pyproject.toml` as TOML, the manifests as JSON and SKILL.md's
