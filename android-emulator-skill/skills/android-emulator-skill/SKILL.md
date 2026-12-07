@@ -363,58 +363,28 @@ In the source repository only (not included in the released package):
 
 ## Platform limitations worth knowing
 
-**The clipboard is not reachable from adb.** There is no way to *set* clipboard
-text from the shell on any modern Android:
+**Writing the clipboard is not possible from adb** on any modern Android;
+reading and clearing are. To enter text, type it with `keyboard.py --type`; a
+test of the paste flow itself needs an app-side hook or a helper IME. Why each
+route fails, the emulator-only gRPC one this skill does not use, and why
+`clipboard.py` was removed are in the known-gaps file linked under "Known gaps
+and release history".
 
-- `cmd clipboard` reports "No shell command implementation" on API 33 and 35 —
-  the clipboard service exposes no shell command interface at all.
-- `service call clipboard <setPrimaryClip>` cannot work either: the call takes a
-  `ClipData` Parcelable, whose text is marshalled with `writeString8()` plus
-  version-dependent fields, and `service` can only write `i32`/`s16`/binders.
-- The emulator console (`adb emu`) has no clipboard command.
+**Compose screens look different in the dump** (measured on a real Compose app):
 
-Reading and clearing *are* reachable — `service call clipboard 3/4/9` with the
-right signature is accepted for the shell uid, which holds
-`READ_CLIPBOARD_IN_BACKGROUND` — but writing is not, so a paste-flow test needs
-an app-side hook or a helper IME.
+- The host class is `androidx.compose.ui.platform.ComposeView`;
+  `AndroidComposeView` never appears.
+- A default screen has no resource-ids, only the AOSP `android:id/content`, so
+  `--find-id` finds nothing: use `--find-text` or `screen_mapper`.
+- Clickable and checkable nodes have empty `text` and `content-desc` (the dump
+  is the unmerged semantics tree). `screen_mapper` recovers their labels from
+  descendants and row-adjacent siblings.
 
-On an emulator only, the gRPC control API does expose `setClipboard` /
-`getClipboard` (see `$ANDROID_HOME/emulator/lib/emulator_controller.proto`).
-That needs a gRPC client and the emulator's auth token, and is not wired up here.
-
-`clipboard.py` was removed in v0.6.0 for this reason: its surviving code path
-called `service call clipboard 1` with the pre-Android-10 signature and always
-failed.
-
-**Jetpack Compose screens look different in the dump.** Everything below was
-measured from recorded dumps of a real Compose app, not assumed — three
-plausible-sounding assumptions about Compose turned out to be wrong.
-
-- **The host class is `androidx.compose.ui.platform.ComposeView`.**
-  `AndroidComposeView` does not appear in the dump at all, so a detector
-  looking for it matches nothing.
-- **There are no resource-ids.** A default Compose screen exposes only
-  `android:id/content`, which belongs to the AOSP FrameLayout. `--find-id` has
-  nothing to work with; use `--find-text` or `screen_mapper`.
-- **Interactive nodes carry no label of their own.** Every clickable and
-  checkable node has `text=""` and `content-desc=""`. uiautomator dumps the
-  *unmerged* semantics tree, so a clickable `Card` keeps its Texts as separate
-  children rather than merging them into one label — there is no concatenation
-  anywhere. `screen_mapper` recovers labels from a control's descendants
-  (Button, Card, list row) and from row-adjacent siblings (Checkbox, Switch,
-  icon), which is why it can name a control that the dump leaves anonymous.
-
-**To make your own Compose app addressable**, opt into test tags as resource-ids
-on the root of the tree:
-
-```kotlin
-Modifier.semantics { testTagsAsResourceId = true }   // once, at the root
-Modifier.testTag("submit_button")                    // on each control
-```
-
-The tag then surfaces as a **bare** `resource-id` — `submit_button`, *not*
-`com.example.app:id/submit_button`. Anything that splits a resource-id on
-`":id/"` to recover a name drops every Compose tag on the screen.
+To make your own Compose app addressable, set
+`Modifier.semantics { testTagsAsResourceId = true }` once at the root and
+`Modifier.testTag("submit_button")` on each control. A tag surfaces as a
+**bare** resource-id (`submit_button`, not `com.example.app:id/submit_button`),
+so splitting a resource-id on `":id/"` drops every Compose tag.
 
 ## Failures
 
