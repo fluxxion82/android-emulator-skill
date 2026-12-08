@@ -4,8 +4,8 @@ These are the payoff of ``tests/record_fixtures.py``. Every assertion here runs
 against bytes a real device actually produced, never a hand-written literal.
 
 A known defect is pinned here with ``xfail(strict=True)`` against its defect ID
-until it is fixed; none is pinned today (V10-A, at the end of this file, was the
-last). That convention is deliberate and load-bearing:
+until it is fixed; V11-A, at the end of this file, is pinned today (V10-A, before
+it, was the last one fixed). That convention is deliberate and load-bearing:
 
 - The suite stays honest — a known-broken parser is not reported as passing.
 - ``strict=True`` means the test *fails* if it unexpectedly passes, so whoever
@@ -1028,3 +1028,44 @@ def test_the_idle_failure_remedy_covers_content_that_keeps_changing(recorded, mo
     assert not re.search(
         advice, message
     ), "the error still advises disabling animations, which this recording shows does nothing"
+
+
+# ---------------------------------------------------------------------------
+# V11-A: a process's own lines logged before system_server's `Start proc` for it
+# (v0.11.0 ground truth, the `--run` launch windows).
+#
+# app_window opens a process's life at `Start proc`. Recorded on both emulators,
+# a new process logged its first line (`Late-enabling -Xcheck:jni`) a few
+# milliseconds before system_server logged its start, so that line is left out
+# and a clean launch's window reads as incomplete. The design note above
+# app_window reserves "unresolved" for a process whose start is older than the
+# window, which this is not. test_run_recordings.py pins that the recordings
+# still hold such a line, so this pin cannot pass for want of one.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="V11-A: app_window opens a life at Start proc; the process can log first",
+)
+def test_app_window_keeps_a_process_s_lines_logged_before_its_start_proc():
+    from test_run_recordings import PACKAGE, v11a_inputs
+
+    from common import logcat
+    from common.device_utils import parse_package_uids
+
+    inputs = list(v11a_inputs())
+    # The corpus test in test_run_recordings.py fails on its own if this is empty.
+    assert inputs
+    for profile, name, entry, records, early in inputs:
+        window = logcat.app_window(
+            records,
+            PACKAGE,
+            system_server_pid=entry["system_server_pid"],
+            package_uids=parse_package_uids(
+                entry["package_uid_listings"][PACKAGE]["stdout"], PACKAGE
+            ),
+        )
+        assert window.complete, (profile, name, window.unresolved_lines)
+        kept = {id(r) for r in window.records}
+        assert all(id(r) in kept for r in early)

@@ -49,6 +49,21 @@ version's existing manifest instead of replacing it. A fixture with
 ``gradle_below`` set is about an OLDER Gradle's answer; a full recording skips
 it unless the Gradle being run is older than that version.
 
+APK output fixtures
+-------------------
+The ``assemble_*`` fixtures build the compose scaffold's APK (AGP, so
+ANDROID_HOME must be set; no device) and record what ``build_and_test --run``
+reads to find the APK a build produced: ``output-metadata.json`` and the listing
+of ``app/build/outputs/apk`` -- for the plain debug variant, two product
+flavors, ABI splits, an unchanged rerun, and a release build in a copy that
+already holds a debug APK::
+
+    ANDROID_HOME=~/Library/Android/sdk python tests/record_gradle_fixtures.py \
+        --only assemble_debug --only assemble_debug_rerun
+
+Each entry recorded from an Android scaffold carries the AGP version that
+scaffold's build script applies (``agp_version``).
+
 Connected (instrumented) fixtures
 ---------------------------------
 The ``connected_android_test_*`` fixtures run ``connectedDebugAndroidTest`` in
@@ -121,6 +136,27 @@ android {
     }
 }
 """
+# Builds the APK and nothing else: no device, no install.
+_ASSEMBLE_DEBUG = ":app:assembleDebug"
+_ASSEMBLE_RELEASE = ":app:assembleRelease"
+_APK_OUTPUTS = "app/build/outputs/apk"
+# ABI splits, appended to a copy of the compose scaffold's app/build.gradle:
+# one APK per listed ABI instead of one for all, described by one
+# output-metadata.json. The scaffold's own code is all Kotlin; its one native
+# library, libandroidx.graphics.path.so, comes from a Compose dependency, and the
+# build log names it.
+_ABI_SPLITS = """
+android {
+    splits {
+        abi {
+            enable true
+            reset()
+            include 'arm64-v8a', 'x86_64'
+            universalApk false
+        }
+    }
+}
+"""
 
 # What a fixture's ``args`` may contain, enumerated rather than screened.
 # Gradle expands camelCase abbreviations (``cDAT`` is connectedDebugAndroidTest)
@@ -151,6 +187,8 @@ KNOWN_TASKS = frozenset(
         ":app:connectedDebugAndroidTest",
         ":app:connectedProDebugAndroidTest",
         _ROOM_EXPORT_TASK,
+        _ASSEMBLE_DEBUG,
+        _ASSEMBLE_RELEASE,
     }
 )
 # The known tasks that install on or run against a device: a fixture running
@@ -239,6 +277,12 @@ class GradleFixture:
         tree_fixture: Name the ``tree_root`` listing is recorded under.
         tree_description: The manifest's description of that listing. Defaults
             to one naming AGP as what laid the directory out.
+        unchanged_glob: Glob, relative to the copy, for one file that exists
+            before the recorded run (made by ``prime`` or ``earlier_runs``).
+            Whether the recorded run left its bytes and its modification time
+            as they were, and whether that time is older than the run's start,
+            go into the manifest as ``unchanged_by_run``: how an output Gradle
+            reused differs from one it wrote, measured rather than assumed.
     """
 
     name: str
@@ -266,6 +310,7 @@ class GradleFixture:
     tree_root: str | None = None
     tree_fixture: str | None = None
     tree_description: str | None = None
+    unchanged_glob: str | None = None
 
 
 # build_and_test asks Gradle where a --module lives instead of reading the
@@ -815,6 +860,130 @@ FIXTURES: list[GradleFixture] = [
         ),
         catches=("S4",),
     ),
+    GradleFixture(
+        name="assemble_debug",
+        args=[_ASSEMBLE_DEBUG],
+        scaffold=COMPOSE,
+        fresh_copy=True,
+        expect_success=True,
+        requires_in_log="> Task :app:packageDebug",
+        results_glob=f"{_APK_OUTPUTS}/debug/output-metadata.json",
+        results_fixture="output_metadata_debug",
+        results_description=(
+            "The output-metadata.json AGP wrote beside the debug APK of the "
+            "compose scaffold: the file that names the APK a variant's build "
+            "produced, with the applicationId and the variant name."
+        ),
+        tree_root=_APK_OUTPUTS,
+        tree_fixture="apk_outputs_debug_tree",
+        description=(
+            "Building the compose scaffold's debug APK from a fresh copy. " "No device is involved."
+        ),
+    ),
+    GradleFixture(
+        name="assemble_debug_rerun",
+        args=[_ASSEMBLE_DEBUG],
+        scaffold=COMPOSE,
+        prime=True,
+        expect_success=True,
+        requires_in_log="> Task :app:packageDebug",
+        results_glob=f"{_APK_OUTPUTS}/debug/output-metadata.json",
+        results_fixture="output_metadata_debug_rerun",
+        results_description=(
+            "output-metadata.json after the unchanged rerun: what a resolver "
+            "reads when Gradle reused the APK instead of writing it."
+        ),
+        unchanged_glob=f"{_APK_OUTPUTS}/debug/*.apk",
+        description=(
+            "The same build run twice in one copy with nothing changed; this "
+            "is the second run. Whether the packaging task says UP-TO-DATE, "
+            "and whether the APK it reused is older than the run "
+            "(unchanged_by_run), is what tells an APK the completed build "
+            "stands behind from one merely left on disk."
+        ),
+    ),
+    GradleFixture(
+        name="assemble_release_after_debug",
+        args=[_ASSEMBLE_RELEASE],
+        earlier_runs=((_ASSEMBLE_DEBUG,),),
+        scaffold=COMPOSE,
+        expect_success=True,
+        requires_in_log="> Task :app:packageRelease",
+        results_glob=f"{_APK_OUTPUTS}/release/output-metadata.json",
+        results_fixture="output_metadata_release",
+        results_description=(
+            "The release variant's output-metadata.json. The scaffold "
+            "configures no release signing, so the APK it names is what AGP "
+            "calls an unsigned release APK."
+        ),
+        tree_root=_APK_OUTPUTS,
+        tree_fixture="apk_outputs_release_after_debug_tree",
+        tree_description=(
+            "Every path under app/build/outputs/apk/ after a debug build and "
+            "then a release build in one copy: the debug APK the earlier build "
+            "wrote is still there beside the release one, so an APK found on "
+            "disk is not by that alone the one the last build produced."
+        ),
+        unchanged_glob=f"{_APK_OUTPUTS}/debug/*.apk",
+        description=(
+            "A release build in a copy that already holds a debug APK from an "
+            "earlier build: the stale-output counterexample. unchanged_by_run "
+            "is about the debug APK, which the release build did not touch."
+        ),
+    ),
+    GradleFixture(
+        name="assemble_flavored_debug",
+        args=[_ASSEMBLE_DEBUG],
+        scaffold=COMPOSE,
+        app_build_append=_FLAVORS,
+        expect_success=True,
+        requires_in_log="> Task :app:packageProDebug",
+        results_glob=f"{_APK_OUTPUTS}/pro/debug/output-metadata.json",
+        results_fixture="output_metadata_flavored_pro_debug",
+        results_description=(
+            "output-metadata.json of the proDebug variant (product flavor "
+            "'pro' of dimension 'tier', build type debug): its variantName, "
+            "and the directory AGP puts a flavored variant's metadata in."
+        ),
+        tree_root=_APK_OUTPUTS,
+        tree_fixture="apk_outputs_flavored_debug_tree",
+        tree_description=(
+            "Every path under app/build/outputs/apk/ after assembleDebug with "
+            "two product flavors: one directory per variant, each with its own "
+            "APK and its own output-metadata.json."
+        ),
+        description=(
+            "assembleDebug in a copy of the compose scaffold with two product "
+            "flavors appended to app/build.gradle, which builds both flavors' "
+            "debug variants."
+        ),
+    ),
+    GradleFixture(
+        name="assemble_abi_splits_debug",
+        args=[_ASSEMBLE_DEBUG],
+        scaffold=COMPOSE,
+        app_build_append=_ABI_SPLITS,
+        expect_success=True,
+        requires_in_log="> Task :app:packageDebug",
+        results_glob=f"{_APK_OUTPUTS}/debug/output-metadata.json",
+        results_fixture="output_metadata_abi_splits",
+        results_description=(
+            "output-metadata.json of a debug build with ABI splits for "
+            "arm64-v8a and x86_64: how one file describes several APKs, and "
+            "what each element carries to tell them apart."
+        ),
+        tree_root=_APK_OUTPUTS,
+        tree_fixture="apk_outputs_abi_splits_tree",
+        tree_description=(
+            "Every path under app/build/outputs/apk/ after the ABI-split debug "
+            "build: which APKs AGP wrote for a scaffold whose one native library "
+            "comes from a Compose dependency."
+        ),
+        description=(
+            "assembleDebug in a copy of the compose scaffold with ABI splits "
+            "appended to app/build.gradle."
+        ),
+    ),
 ]
 
 
@@ -832,6 +1001,55 @@ def _gradle_version(gradle: str) -> str:
     if not match:
         raise RuntimeError(f"could not determine Gradle version from: {result.stdout[:200]!r}")
     return match.group(1)
+
+
+# The plugins block line that applies AGP in a scaffold's root build.gradle.
+_AGP_PLUGIN_RE = re.compile(
+    r"^\s*id\s+'com\.android\.(?:application|library)'\s+version\s+'([^']+)'", re.MULTILINE
+)
+
+
+def _agp_version(scaffold: Path) -> str:
+    """The AGP version a scaffold's root build.gradle applies.
+
+    Raises:
+        ValueError: The script names no AGP version, or more than one.
+    """
+    found = set(_AGP_PLUGIN_RE.findall((scaffold / "build.gradle").read_text(encoding="utf-8")))
+    if len(found) != 1:
+        raise ValueError(f"{scaffold.name}/build.gradle names AGP versions {sorted(found)}")
+    return found.pop()
+
+
+def _one_file(copy: Path, pattern: str) -> Path:
+    """The one file ``pattern`` matches under ``copy``.
+
+    Raises:
+        ValueError: It matches none, or more than one.
+    """
+    found = sorted(path for path in copy.glob(pattern) if path.is_file())
+    if len(found) != 1:
+        listed = [path.relative_to(copy).as_posix() for path in found]
+        raise ValueError(f"{pattern} matched {len(found)} file(s): {listed}")
+    return found[0]
+
+
+def _file_state(path: Path) -> tuple[bytes, int]:
+    """A file's bytes and its modification time in nanoseconds."""
+    return path.read_bytes(), path.stat().st_mtime_ns
+
+
+def _unchanged_by_run(
+    copy: Path, target: Path, before: tuple[bytes, int], started_ns: int
+) -> dict[str, object]:
+    """What the recorded run did to ``target``, which existed before it."""
+    after = _file_state(target)
+    return {
+        "path": target.relative_to(copy).as_posix(),
+        "same_bytes": after[0] == before[0],
+        "same_mtime": after[1] == before[1],
+        "older_than_run": after[1] < started_ns,
+    }
 
 
 def _artifact_path(fixture: GradleFixture) -> pathlib.Path | None:
@@ -1126,6 +1344,7 @@ def record(gradle: str, only: set[str] | None = None, serial: str | None = None)
 
     entries = []
     for fixture in selected:
+        unchanged: dict[str, object] | None = None
         produced = _artifact_path(fixture)
         # Delete the target BEFORE the build. Otherwise a build that dies during
         # configuration leaves the previous run's file in place and this
@@ -1146,6 +1365,7 @@ def record(gradle: str, only: set[str] | None = None, serial: str | None = None)
             or fixture.app_build_append is not None
             or fixture.prime
             or fixture.earlier_runs
+            or fixture.unchanged_glob is not None
         ):
             with tempfile.TemporaryDirectory(prefix="gradle-fixture-") as workdir:
                 copy = _prepare_copy(fixture, Path(workdir))
@@ -1173,9 +1393,19 @@ def record(gradle: str, only: set[str] | None = None, serial: str | None = None)
                             _scrub(primed, copies),
                         )
                     started_at = time.time()
+                watched: tuple[Path, tuple[bytes, int]] | None = None
+                if fixture.unchanged_glob is not None:
+                    try:
+                        target = _one_file(copy, fixture.unchanged_glob)
+                    except ValueError as exc:
+                        return _fail(fixture.name, f"before the run: {exc}", "")
+                    watched = (target, _file_state(target))
+                started_ns = time.time_ns()
                 raw, exit_code = _run(gradle, fixture, cwd=copy, env=env)
                 wall_seconds = round(time.time() - started_at, 1)
                 log = _scrub(raw, copies)
+                if watched is not None:
+                    unchanged = _unchanged_by_run(copy, watched[0], watched[1], started_ns)
                 # Read before the copy is deleted; judged after the log is.
                 try:
                     outputs = _collect_outputs(fixture, copy)
@@ -1226,6 +1456,11 @@ def record(gradle: str, only: set[str] | None = None, serial: str | None = None)
                 + " ".join(fixture.args)
             ),
             "scaffold": f"tests/fixtures/scaffold/{fixture.scaffold.name}",
+            **(
+                {"agp_version": _agp_version(fixture.scaffold)}
+                if fixture.scaffold in AGP_SCAFFOLDS
+                else {}
+            ),
             **(
                 {
                     "setup": (
@@ -1280,6 +1515,7 @@ def record(gradle: str, only: set[str] | None = None, serial: str | None = None)
                 "exit_code": exit_code,
                 "produced_artifact": fixture.artifact,
                 **({"results_path": outputs["results"][0]} if "results" in outputs else {}),
+                **({"unchanged_by_run": unchanged} if unchanged is not None else {}),
                 "description": fixture.description,
                 "catches": list(fixture.catches),
                 "bytes": len(text.encode("utf-8")),

@@ -57,6 +57,48 @@
       "recorded_at": "2026-11-09T06:33:45Z"
     },
     {
+      "name": "adb_install_downgrade",
+      "file": "adb_install_downgrade.txt",
+      "command": "adb install -r app-debug.apk, in the directory holding the scaffold APKs",
+      "description": "Installing with -r versionCode 1 over an installed versionCode 2: stdout here, stderr in adb_install_downgrade_stderr.",
+      "catches": [],
+      "bytes": 28,
+      "exit_status": 1,
+      "stream": "stdout",
+      "stdout_bytes": 28,
+      "stderr_bytes": 149,
+      "apk": "app-debug.apk: the compose scaffold's debug APK (versionCode 1, signed with the debug key)",
+      "installed_before": "app-debug-version-2.apk: the same debug APK built with versionCode 2",
+      "recorded_at": "2026-12-08T22:03:10Z"
+    },
+    {
+      "name": "adb_install_downgrade_stderr",
+      "file": "adb_install_downgrade_stderr.txt",
+      "command": "recorded in adb_install_downgrade's run: its stderr",
+      "description": "What adb_install_downgrade's failed install printed on stderr.",
+      "catches": [],
+      "bytes": 149,
+      "exit_status": 1,
+      "stream": "stderr",
+      "first_half": "adb_install_downgrade",
+      "recorded_at": "2026-12-08T22:03:10Z"
+    },
+    {
+      "name": "adb_install_fresh",
+      "file": "adb_install_fresh.txt",
+      "command": "adb install app-debug.apk, in the directory holding the scaffold APKs",
+      "description": "Installing the scaffold APK where neither fixture package is installed: what a first install prints, on which stream, and its exit status.",
+      "catches": [],
+      "bytes": 36,
+      "exit_status": 0,
+      "stream": "stdout",
+      "stdout_bytes": 36,
+      "stderr_bytes": 0,
+      "apk": "app-debug.apk: the compose scaffold's debug APK (versionCode 1, signed with the debug key)",
+      "installed_before": "neither com.example.composefixture nor com.example.composefixture.other: both were uninstalled first",
+      "recorded_at": "2026-12-08T22:03:10Z"
+    },
+    {
       "name": "adb_install_missing_apk_echo",
       "file": "adb_install_missing_apk_echo.txt",
       "command": "adb install '/nonexistent/device '\"'\"'aes-spoof'\"'\"' not found.apk'",
@@ -84,6 +126,90 @@
       "stream": "stderr",
       "first_half": "adb_install_missing_apk_echo",
       "recorded_at": "2026-10-26T07:16:27Z"
+    },
+    {
+      "name": "adb_install_other_signer",
+      "file": "adb_install_other_signer.txt",
+      "command": "adb install -r app-debug-other-signer.apk, in the directory holding the scaffold APKs",
+      "description": "Installing with -r an APK of the installed package signed by another key: stdout here, stderr in adb_install_other_signer_stderr.",
+      "catches": [],
+      "bytes": 209,
+      "exit_status": 1,
+      "stream": "stdout",
+      "stdout_bytes": 209,
+      "stderr_bytes": 191,
+      "apk": "app-debug-other-signer.apk: app-debug.apk re-signed by apksigner with a key made for the run, so its signer differs from the installed one's",
+      "installed_before": "app-debug.apk: the compose scaffold's debug APK (versionCode 1, signed with the debug key)",
+      "recorded_at": "2026-12-08T22:03:10Z"
+    },
+    {
+      "name": "adb_install_other_signer_stderr",
+      "file": "adb_install_other_signer_stderr.txt",
+      "command": "recorded in adb_install_other_signer's run: its stderr",
+      "description": "What adb_install_other_signer's failed install printed on stderr.",
+      "catches": [],
+      "bytes": 191,
+      "exit_status": 1,
+      "stream": "stderr",
+      "first_half": "adb_install_other_signer",
+      "recorded_at": "2026-12-08T22:03:10Z"
+    },
+    {
+      "name": "adb_install_replace",
+      "file": "adb_install_replace.txt",
+      "command": "adb install -r app-debug.apk, in the directory holding the scaffold APKs",
+      "description": "Installing the scaffold APK with -r over the same APK: the replacement `--run` makes on every run after the first.",
+      "catches": [],
+      "bytes": 36,
+      "exit_status": 0,
+      "stream": "stdout",
+      "stdout_bytes": 36,
+      "stderr_bytes": 0,
+      "apk": "app-debug.apk: the compose scaffold's debug APK (versionCode 1, signed with the debug key)",
+      "installed_before": "app-debug.apk: the compose scaffold's debug APK (versionCode 1, signed with the debug key)",
+      "recorded_at": "2026-12-08T22:03:10Z"
+    },
+    {
+      "name": "adb_install_test_only_with_t",
+      "file": "adb_install_test_only_with_t.txt",
+      "command": "adb install -t app-debug-test-only.apk, in the directory holding the scaffold APKs",
+      "description": "The same testOnly APK installed with -t.",
+      "catches": [],
+      "bytes": 36,
+      "exit_status": 0,
+      "stream": "stdout",
+      "stdout_bytes": 36,
+      "stderr_bytes": 0,
+      "apk": "app-debug-test-only.apk: the same debug APK built with -Pandroid.injected.testOnly=true, which puts android:testOnly in its manifest",
+      "installed_before": "neither com.example.composefixture nor com.example.composefixture.other: both were uninstalled first",
+      "recorded_at": "2026-12-08T22:03:10Z"
+    },
+    {
+      "name": "adb_install_test_only_without_t",
+      "file": "adb_install_test_only_without_t.txt",
+      "command": "adb install app-debug-test-only.apk, in the directory holding the scaffold APKs",
+      "description": "Installing an APK whose manifest says android:testOnly, without -t: what the refusal looks like on stdout (this file), on stderr (adb_install_test_only_without_t_stderr) and in the exit status.",
+      "catches": [],
+      "bytes": 28,
+      "exit_status": 1,
+      "stream": "stdout",
+      "stdout_bytes": 28,
+      "stderr_bytes": 102,
+      "apk": "app-debug-test-only.apk: the same debug APK built with -Pandroid.injected.testOnly=true, which puts android:testOnly in its manifest",
+      "installed_before": "neither com.example.composefixture nor com.example.composefixture.other: both were uninstalled first",
+      "recorded_at": "2026-12-08T22:03:10Z"
+    },
+    {
+      "name": "adb_install_test_only_without_t_stderr",
+      "file": "adb_install_test_only_without_t_stderr.txt",
+      "command": "recorded in adb_install_test_only_without_t's run: its stderr",
+      "description": "What adb_install_test_only_without_t's failed install printed on stderr.",
+      "catches": [],
+      "bytes": 102,
+      "exit_status": 1,
+      "stream": "stderr",
+      "first_half": "adb_install_test_only_without_t",
+      "recorded_at": "2026-12-08T22:03:10Z"
     },
     {
       "name": "adb_shell_device_not_found",
@@ -199,6 +325,78 @@
       ],
       "forged_line_starts_on": [],
       "recorded_at": "2026-10-26T07:16:27Z"
+    },
+    {
+      "name": "am_start_w_crash_on_launch",
+      "file": "am_start_w_crash_on_launch.txt",
+      "command": "adb install app-debug.apk (neither fixture package installed); adb logcat -c; adb shell log -t aes-recorder run-window; adb shell am start -W -n com.example.composefixture/.CrashOnLaunchActivity",
+      "description": "What `am start -W` reports when the launched activity throws from onCreate, before the wait completes: its text, its stream and its exit status. The crash it caused is in launch_crash_on_launch_records, from the same run.",
+      "catches": [],
+      "bytes": 195,
+      "exit_status": 0,
+      "stream": "stdout",
+      "stdout_bytes": 195,
+      "stderr_bytes": 0,
+      "device_wall_time_at_launch": "1796767337.150821261",
+      "pidof_after": {
+        "command": "adb shell pidof com.example.composefixture",
+        "exit_status": 1,
+        "stdout": "",
+        "stderr": ""
+      },
+      "system_server_pid": "510",
+      "started_pids": {
+        "com.example.composefixture": [
+          "15986"
+        ]
+      },
+      "package_uid_listings": {
+        "com.example.composefixture": {
+          "command": "adb shell cmd package list packages -U com.example.composefixture",
+          "exit_status": 0,
+          "stdout": "package:com.example.composefixture uid:10237\n",
+          "stderr": ""
+        }
+      },
+      "window_mark": "aes-recorder: run-window",
+      "timezone": "America/Los_Angeles",
+      "recorded_at": "2026-12-08T22:03:10Z"
+    },
+    {
+      "name": "am_start_w_fresh_install",
+      "file": "am_start_w_fresh_install.txt",
+      "command": "adb install app-debug.apk (neither fixture package installed); adb logcat -c; adb shell log -t aes-recorder run-window; adb shell am start -W -n com.example.composefixture/.DefaultActivity",
+      "description": "What `am start -W` prints for the first launch after a fresh install, on which stream, and its exit status. The window it opened is launch_fresh_install_records, from the same run.",
+      "catches": [],
+      "bytes": 192,
+      "exit_status": 0,
+      "stream": "stdout",
+      "stdout_bytes": 192,
+      "stderr_bytes": 0,
+      "device_wall_time_at_launch": "1796767328.763524423",
+      "pidof_after": {
+        "command": "adb shell pidof com.example.composefixture",
+        "exit_status": 0,
+        "stdout": "15859\n",
+        "stderr": ""
+      },
+      "system_server_pid": "510",
+      "started_pids": {
+        "com.example.composefixture": [
+          "15859"
+        ]
+      },
+      "package_uid_listings": {
+        "com.example.composefixture": {
+          "command": "adb shell cmd package list packages -U com.example.composefixture",
+          "exit_status": 0,
+          "stdout": "package:com.example.composefixture uid:10236\n",
+          "stderr": ""
+        }
+      },
+      "window_mark": "aes-recorder: run-window",
+      "timezone": "America/Los_Angeles",
+      "recorded_at": "2026-12-08T22:03:10Z"
     },
     {
       "name": "boot_id",
@@ -417,6 +615,263 @@
       "agent_text_on": "neither",
       "forged_line_starts_on": [],
       "recorded_at": "2026-10-26T07:16:27Z"
+    },
+    {
+      "name": "launch_crash_before_pidof_records",
+      "file": "launch_crash_before_pidof_records.bin",
+      "command": "recorded in pidof_after_crash_on_launch's run, after the pidof: adb logcat -d -B, host-filtered as launch_fresh_install_records is",
+      "description": "The window of that launch, as logd's records: the crash `pidof` could no longer see, with the lifecycle records that say whose process it was.",
+      "catches": [],
+      "bytes": 6038,
+      "device_wall_time_at_launch": "1796767343.060351805",
+      "am_start": {
+        "command": "adb shell am start -n com.example.composefixture/.CrashOnLaunchActivity",
+        "exit_status": 0,
+        "stdout": "Starting: Intent { cmp=com.example.composefixture/.CrashOnLaunchActivity }\n",
+        "stderr": ""
+      },
+      "poll_answers": [
+        {
+          "crashed_pids": [],
+          "pidof_exit": 1,
+          "pidof_stdout": ""
+        },
+        {
+          "crashed_pids": [
+            "16111"
+          ],
+          "pidof_exit": 1,
+          "pidof_stdout": ""
+        }
+      ],
+      "system_server_pid": "510",
+      "started_pids": {
+        "com.example.composefixture": [
+          "16111"
+        ]
+      },
+      "package_uid_listings": {
+        "com.example.composefixture": {
+          "command": "adb shell cmd package list packages -U com.example.composefixture",
+          "exit_status": 0,
+          "stdout": "package:com.example.composefixture uid:10238\n",
+          "stderr": ""
+        }
+      },
+      "window_mark": "aes-recorder: run-window",
+      "timezone": "America/Los_Angeles",
+      "recorded_at": "2026-12-08T22:03:10Z"
+    },
+    {
+      "name": "launch_crash_loop_records",
+      "file": "launch_crash_loop_records.bin",
+      "command": "adb install app-debug.apk (neither fixture package installed); adb logcat -c; adb shell log -t aes-recorder run-window; (adb shell am start -W -n com.example.composefixture/.CrashOnLaunchActivity; sleep 2; adb shell am force-stop com.example.composefixture) x3; adb logcat -d -B, host-filtered as launch_fresh_install_records is",
+      "description": "Three launches of the activity that throws from onCreate, in one window, as logd's records: three processes, each with its lifecycle records and its crash. The app is force-stopped after each launch, so a crash dialog cannot keep one process alive past its turn. The manifest carries the oracles and each `am start -W` result.",
+      "catches": [],
+      "bytes": 20758,
+      "device_wall_time_at_launch": "1796767346.322519848",
+      "am_start": [
+        {
+          "command": "adb shell am start -W -n com.example.composefixture/.CrashOnLaunchActivity",
+          "exit_status": 0,
+          "stdout": "Starting: Intent { cmp=com.example.composefixture/.CrashOnLaunchActivity }\nStatus: ok\nLaunchState: UNKNOWN (0)\nActivity: com.example.composefixture/.CrashOnLaunchActivity\nWaitTime: 1121\nComplete\n",
+          "stderr": ""
+        },
+        {
+          "command": "adb shell am start -W -n com.example.composefixture/.CrashOnLaunchActivity",
+          "exit_status": 0,
+          "stdout": "Starting: Intent { cmp=com.example.composefixture/.CrashOnLaunchActivity }\nStatus: ok\nLaunchState: UNKNOWN (0)\nActivity: com.example.composefixture/.CrashOnLaunchActivity\nWaitTime: 863\nComplete\n",
+          "stderr": ""
+        },
+        {
+          "command": "adb shell am start -W -n com.example.composefixture/.CrashOnLaunchActivity",
+          "exit_status": 0,
+          "stdout": "Starting: Intent { cmp=com.example.composefixture/.CrashOnLaunchActivity }\nStatus: ok\nLaunchState: UNKNOWN (0)\nActivity: com.example.composefixture/.CrashOnLaunchActivity\nWaitTime: 1784\nComplete\n",
+          "stderr": ""
+        }
+      ],
+      "between_launches": "adb shell am force-stop com.example.composefixture",
+      "system_server_pid": "510",
+      "started_pids": {
+        "com.example.composefixture": [
+          "16226",
+          "16264",
+          "16301"
+        ]
+      },
+      "package_uid_listings": {
+        "com.example.composefixture": {
+          "command": "adb shell cmd package list packages -U com.example.composefixture",
+          "exit_status": 0,
+          "stdout": "package:com.example.composefixture uid:10239\n",
+          "stderr": ""
+        }
+      },
+      "window_mark": "aes-recorder: run-window",
+      "timezone": "America/Los_Angeles",
+      "recorded_at": "2026-12-08T22:03:10Z"
+    },
+    {
+      "name": "launch_crash_on_launch_records",
+      "file": "launch_crash_on_launch_records.bin",
+      "command": "recorded in am_start_w_crash_on_launch's run, 3 s after the launch: adb logcat -d -B, host-filtered as launch_fresh_install_records is",
+      "description": "The window of a launch whose activity throws from onCreate, as logd's records: the mark, the started process's lifecycle and its crash record. The manifest carries the same oracles as launch_fresh_install_records and what `pidof` answered after.",
+      "catches": [],
+      "bytes": 6838,
+      "device_wall_time_at_launch": "1796767337.150821261",
+      "pidof_after": {
+        "command": "adb shell pidof com.example.composefixture",
+        "exit_status": 1,
+        "stdout": "",
+        "stderr": ""
+      },
+      "system_server_pid": "510",
+      "started_pids": {
+        "com.example.composefixture": [
+          "15986"
+        ]
+      },
+      "package_uid_listings": {
+        "com.example.composefixture": {
+          "command": "adb shell cmd package list packages -U com.example.composefixture",
+          "exit_status": 0,
+          "stdout": "package:com.example.composefixture uid:10237\n",
+          "stderr": ""
+        }
+      },
+      "window_mark": "aes-recorder: run-window",
+      "timezone": "America/Los_Angeles",
+      "recorded_at": "2026-12-08T22:03:10Z"
+    },
+    {
+      "name": "launch_fresh_install_records",
+      "file": "launch_fresh_install_records.bin",
+      "command": "recorded in am_start_w_fresh_install's run, 3 s after the launch: adb logcat -d -B, host-filtered to the records of the fixture package's processes, the records naming it, and the run-window mark",
+      "description": "The window of a clean launch right after a fresh install, as logd's records: the mark the recorder logged where `--run` would open its window, system_server's lifecycle records for the launched process, and that process's own records. The manifest carries the oracles: system_server's pid, the pids its Start proc records named, the package's uid listing, the pid alive at the end, and the device's time zone.",
+      "catches": [],
+      "bytes": 8773,
+      "device_wall_time_at_launch": "1796767328.763524423",
+      "pidof_after": {
+        "command": "adb shell pidof com.example.composefixture",
+        "exit_status": 0,
+        "stdout": "15859\n",
+        "stderr": ""
+      },
+      "system_server_pid": "510",
+      "started_pids": {
+        "com.example.composefixture": [
+          "15859"
+        ]
+      },
+      "package_uid_listings": {
+        "com.example.composefixture": {
+          "command": "adb shell cmd package list packages -U com.example.composefixture",
+          "exit_status": 0,
+          "stdout": "package:com.example.composefixture uid:10236\n",
+          "stderr": ""
+        }
+      },
+      "window_mark": "aes-recorder: run-window",
+      "timezone": "America/Los_Angeles",
+      "recorded_at": "2026-12-08T22:03:10Z"
+    },
+    {
+      "name": "launch_other_app_crash_in_window_records",
+      "file": "launch_other_app_crash_in_window_records.bin",
+      "command": "adb install app-debug.apk (neither fixture package installed); adb install app-other-debug.apk; adb logcat -c; adb shell log -t aes-recorder run-window; adb shell am start -W -n com.example.composefixture/.DefaultActivity; sleep 2; adb shell am start -W -n com.example.composefixture.other/com.example.composefixture.CrashOnLaunchActivity; sleep 3; adb logcat -d -B, host-filtered to both packages' records and the mark; both packages uninstalled and app-debug.apk installed alone again",
+      "description": "The fixture app launched cleanly, and inside its window another package, com.example.composefixture.other -- whose name starts with the fixture app's and whose processes run under a uid of their own -- crashes on launch. As logd's records; the manifest carries the oracles for both packages.",
+      "catches": [],
+      "bytes": 15411,
+      "device_wall_time_at_launch": "1796767377.146965863",
+      "am_start": {
+        "command": "adb shell am start -W -n com.example.composefixture/.DefaultActivity",
+        "exit_status": 0,
+        "stdout": "Starting: Intent { cmp=com.example.composefixture/.DefaultActivity }\nStatus: ok\nLaunchState: COLD\nActivity: com.example.composefixture/.DefaultActivity\nTotalTime: 3315\nWaitTime: 3666\nComplete\n",
+        "stderr": ""
+      },
+      "other_app_start": {
+        "command": "adb shell am start -W -n com.example.composefixture.other/com.example.composefixture.CrashOnLaunchActivity",
+        "exit_status": 0,
+        "stdout": "Starting: Intent { cmp=com.example.composefixture.other/com.example.composefixture.CrashOnLaunchActivity }\nStatus: ok\nLaunchState: UNKNOWN (0)\nActivity: com.example.composefixture.other/com.example.composefixture.CrashOnLaunchActivity\nWaitTime: 2250\nComplete\n",
+        "stderr": ""
+      },
+      "pidof_after": {
+        "command": "adb shell pidof com.example.composefixture",
+        "exit_status": 0,
+        "stdout": "16630\n",
+        "stderr": ""
+      },
+      "system_server_pid": "510",
+      "started_pids": {
+        "com.example.composefixture": [
+          "16630"
+        ],
+        "com.example.composefixture.other": [
+          "16666"
+        ]
+      },
+      "package_uid_listings": {
+        "com.example.composefixture": {
+          "command": "adb shell cmd package list packages -U com.example.composefixture",
+          "exit_status": 0,
+          "stdout": "package:com.example.composefixture.other uid:10242\npackage:com.example.composefixture uid:10241\n",
+          "stderr": ""
+        },
+        "com.example.composefixture.other": {
+          "command": "adb shell cmd package list packages -U com.example.composefixture.other",
+          "exit_status": 0,
+          "stdout": "package:com.example.composefixture.other uid:10242\n",
+          "stderr": ""
+        }
+      },
+      "window_mark": "aes-recorder: run-window",
+      "timezone": "America/Los_Angeles",
+      "recorded_at": "2026-12-08T22:03:10Z"
+    },
+    {
+      "name": "launch_same_app_crash_before_window_records",
+      "file": "launch_same_app_crash_before_window_records.bin",
+      "command": "adb install app-debug.apk (neither fixture package installed); adb logcat -c; adb shell am start -W -n com.example.composefixture/.CrashOnLaunchActivity; sleep 3; adb shell log -t aes-recorder run-window; adb shell am start -W -n com.example.composefixture/.DefaultActivity; sleep 3; adb logcat -d -B, host-filtered as launch_fresh_install_records is",
+      "description": "The app crashes, then the window opens (the mark) and the app is launched cleanly: a crash of the same package that is in the buffer but before the window. As logd's records; the manifest carries the oracles, both `am start -W` results and the pid alive at the end.",
+      "catches": [],
+      "bytes": 15726,
+      "before_window": {
+        "command": "adb shell am start -W -n com.example.composefixture/.CrashOnLaunchActivity",
+        "exit_status": 0,
+        "stdout": "Starting: Intent { cmp=com.example.composefixture/.CrashOnLaunchActivity }\nStatus: ok\nLaunchState: UNKNOWN (0)\nActivity: com.example.composefixture/.CrashOnLaunchActivity\nWaitTime: 2921\nComplete\n",
+        "stderr": ""
+      },
+      "device_wall_time_at_launch": "1796767364.710709149",
+      "am_start": {
+        "command": "adb shell am start -W -n com.example.composefixture/.DefaultActivity",
+        "exit_status": 0,
+        "stdout": "Starting: Intent { cmp=com.example.composefixture/.DefaultActivity }\nStatus: ok\nLaunchState: COLD\nActivity: com.example.composefixture/.DefaultActivity\nTotalTime: 2604\nWaitTime: 2606\nComplete\n",
+        "stderr": ""
+      },
+      "pidof_after": {
+        "command": "adb shell pidof com.example.composefixture",
+        "exit_status": 0,
+        "stdout": "16468\n",
+        "stderr": ""
+      },
+      "system_server_pid": "510",
+      "started_pids": {
+        "com.example.composefixture": [
+          "16414",
+          "16468"
+        ]
+      },
+      "package_uid_listings": {
+        "com.example.composefixture": {
+          "command": "adb shell cmd package list packages -U com.example.composefixture",
+          "exit_status": 0,
+          "stdout": "package:com.example.composefixture uid:10240\n",
+          "stderr": ""
+        }
+      },
+      "window_mark": "aes-recorder: run-window",
+      "timezone": "America/Los_Angeles",
+      "recorded_at": "2026-12-08T22:03:10Z"
     },
     {
       "name": "logcat_anr_broadcast_records",
@@ -992,6 +1447,56 @@
       "stream": "stdout",
       "secondary_user": "10",
       "recorded_at": "2026-10-24T18:13:33Z"
+    },
+    {
+      "name": "pidof_after_crash_on_launch",
+      "file": "pidof_after_crash_on_launch.txt",
+      "command": "adb install app-debug.apk (neither fixture package installed); adb logcat -c; adb logcat -b crash -d (the crash pids already there); adb shell log -t aes-recorder run-window; adb shell am start -n com.example.composefixture/.CrashOnLaunchActivity; then every 0.5 s adb logcat -b crash -d and adb shell pidof com.example.composefixture, until the crash buffer names a new crash of the app and pidof finds no process (exit 1, both streams empty): this is that pidof",
+      "description": "`pidof` asked after a launch (without -W) whose process crashed in onCreate, once the crash was in the crash buffer and the process was gone: what a reader that looks for the app's pid after the fact gets back. The manifest's poll_answers keeps, for each poll, the crash pids that were new, pidof's exit status and its stdout. The crash itself is in launch_crash_before_pidof_records, from the same run.",
+      "catches": [],
+      "bytes": 0,
+      "exit_status": 1,
+      "stream": "empty",
+      "stdout_bytes": 0,
+      "stderr_bytes": 0,
+      "device_wall_time_at_launch": "1796767343.060351805",
+      "am_start": {
+        "command": "adb shell am start -n com.example.composefixture/.CrashOnLaunchActivity",
+        "exit_status": 0,
+        "stdout": "Starting: Intent { cmp=com.example.composefixture/.CrashOnLaunchActivity }\n",
+        "stderr": ""
+      },
+      "poll_answers": [
+        {
+          "crashed_pids": [],
+          "pidof_exit": 1,
+          "pidof_stdout": ""
+        },
+        {
+          "crashed_pids": [
+            "16111"
+          ],
+          "pidof_exit": 1,
+          "pidof_stdout": ""
+        }
+      ],
+      "system_server_pid": "510",
+      "started_pids": {
+        "com.example.composefixture": [
+          "16111"
+        ]
+      },
+      "package_uid_listings": {
+        "com.example.composefixture": {
+          "command": "adb shell cmd package list packages -U com.example.composefixture",
+          "exit_status": 0,
+          "stdout": "package:com.example.composefixture uid:10238\n",
+          "stderr": ""
+        }
+      },
+      "window_mark": "aes-recorder: run-window",
+      "timezone": "America/Los_Angeles",
+      "recorded_at": "2026-12-08T22:03:10Z"
     },
     {
       "name": "pidof_echo",

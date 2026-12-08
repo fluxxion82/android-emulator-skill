@@ -1,0 +1,117 @@
+
+> Configure project :app
+w: ⚠️ Deprecated Gradle Version
+The used Gradle version (Gradle 8.13) is deprecated and will not be supported in future Kotlin Gradle Plugin releases.
+The minimum supported Gradle version will become Gradle 8.14.4 in Kotlin 2.5.0.
+
+This warning can be suppressed in 'gradle.properties':
+    kotlin.suppressGradlePluginWarnings=DeprecatedGradleVersionWarning
+Solution: Please update the Gradle version to at least Gradle 8.14.4.
+
+
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preFreeDebugBuild UP-TO-DATE
+> Task :app:mergeFreeDebugNativeDebugMetadata NO-SOURCE
+> Task :app:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :app:checkFreeDebugAarMetadata
+> Task :app:processFreeDebugNavigationResources
+> Task :app:compileFreeDebugNavigationResources
+> Task :app:generateFreeDebugResValues
+> Task :app:mapFreeDebugSourceSetPaths
+> Task :app:generateFreeDebugResources
+> Task :app:packageFreeDebugResources
+> Task :app:createFreeDebugCompatibleScreenManifests
+> Task :app:extractDeepLinksFreeDebug
+> Task :app:parseFreeDebugLocalResources
+> Task :app:mergeFreeDebugResources
+> Task :app:processFreeDebugMainManifest
+> Task :app:processFreeDebugManifest
+> Task :app:javaPreCompileFreeDebug
+> Task :app:mergeFreeDebugShaders
+> Task :app:compileFreeDebugShaders NO-SOURCE
+> Task :app:generateFreeDebugAssets UP-TO-DATE
+> Task :app:mergeFreeDebugAssets
+> Task :app:compressFreeDebugAssets
+> Task :app:desugarFreeDebugFileDependencies
+> Task :app:mergeFreeDebugJniLibFolders
+> Task :app:processFreeDebugManifestForPackage
+> Task :app:mergeFreeDebugNativeLibs
+> Task :app:checkFreeDebugDuplicateClasses
+> Task :app:mergeLibDexFreeDebug
+
+> Task :app:stripFreeDebugDebugSymbols
+Unable to strip the following libraries, packaging them as they are: libandroidx.graphics.path.so. Run with --info option to learn more.
+
+> Task :app:validateSigningFreeDebug
+> Task :app:writeFreeDebugAppMetadata
+> Task :app:writeFreeDebugSigningConfigVersions
+> Task :app:preProDebugBuild UP-TO-DATE
+> Task :app:mergeProDebugNativeDebugMetadata NO-SOURCE
+> Task :app:checkProDebugAarMetadata
+> Task :app:processProDebugNavigationResources
+> Task :app:compileProDebugNavigationResources
+> Task :app:generateProDebugResValues
+> Task :app:mapProDebugSourceSetPaths
+> Task :app:generateProDebugResources
+> Task :app:processFreeDebugResources
+> Task :app:mergeProDebugResources
+> Task :app:packageProDebugResources
+> Task :app:createProDebugCompatibleScreenManifests
+> Task :app:extractDeepLinksProDebug
+> Task :app:parseProDebugLocalResources
+> Task :app:processProDebugMainManifest
+> Task :app:processProDebugManifest
+> Task :app:processProDebugManifestForPackage
+> Task :app:javaPreCompileProDebug
+> Task :app:mergeProDebugShaders
+> Task :app:compileProDebugShaders NO-SOURCE
+> Task :app:generateProDebugAssets UP-TO-DATE
+> Task :app:mergeProDebugAssets
+> Task :app:compressProDebugAssets
+> Task :app:desugarProDebugFileDependencies
+> Task :app:mergeProDebugJniLibFolders
+> Task :app:checkProDebugDuplicateClasses
+> Task :app:mergeLibDexProDebug
+> Task :app:validateSigningProDebug
+> Task :app:mergeProDebugNativeLibs
+> Task :app:writeProDebugAppMetadata
+> Task :app:writeProDebugSigningConfigVersions
+
+> Task :app:stripProDebugDebugSymbols
+Unable to strip the following libraries, packaging them as they are: libandroidx.graphics.path.so. Run with --info option to learn more.
+
+> Task :app:processProDebugResources
+> Task :app:compileFreeDebugKotlin
+> Task :app:compileFreeDebugJavaWithJavac NO-SOURCE
+> Task :app:compileProDebugKotlin
+> Task :app:dexBuilderFreeDebug
+> Task :app:mergeFreeDebugGlobalSynthetics
+> Task :app:processFreeDebugJavaRes
+> Task :app:compileProDebugJavaWithJavac NO-SOURCE
+> Task :app:mergeProjectDexFreeDebug
+> Task :app:mergeFreeDebugJavaResource
+> Task :app:dexBuilderProDebug
+> Task :app:mergeProDebugGlobalSynthetics
+> Task :app:processProDebugJavaRes
+> Task :app:mergeProjectDexProDebug
+> Task :app:mergeProDebugJavaResource
+> Task :app:mergeExtDexFreeDebug
+> Task :app:mergeExtDexProDebug
+> Task :app:packageProDebug
+> Task :app:createProDebugApkListingFileRedirect
+> Task :app:assembleProDebug
+> Task :app:packageFreeDebug
+> Task :app:createFreeDebugApkListingFileRedirect
+> Task :app:assembleFreeDebug
+> Task :app:assembleDebug
+
+[Incubating] Problems report is available at: file:///scaffold/build/reports/problems/problems-report.html
+
+Deprecated Gradle features were used in this build, making it incompatible with Gradle 9.0.
+
+You can use '--warning-mode all' to show the individual deprecation warnings and determine if they come from your own scripts or plugins.
+
+For more on this, please refer to https://docs.gradle.org/8.13/userguide/command_line_interface.html#sec:command_line_warnings in the Gradle documentation.
+
+BUILD SUCCESSFUL in 0s
+1 actionable tasks: 74 executed
