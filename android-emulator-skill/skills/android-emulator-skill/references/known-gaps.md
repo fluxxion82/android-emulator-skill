@@ -88,7 +88,24 @@ SKILL.md's **Failures** section.
   8.13.2; any other layout is not guessed at, so its run is refused as no
   test results rather than read from somewhere it did not clean.
 
-Removed rather than repaired: `clipboard.py` — see "Platform limitations
-worth knowing" in [SKILL.md](../SKILL.md); writing the clipboard is not
-reachable from adb on any modern Android, so the script could not be made to
-do what it advertised.
+- Writing the clipboard. No adb route sets clipboard text on any modern
+  Android:
+  - `cmd clipboard` reports "No shell command implementation" on API 33 and
+    35: the clipboard service exposes no shell command interface at all.
+  - `service call clipboard <setPrimaryClip>` cannot work either: the call
+    takes a `ClipData` Parcelable, whose text is marshalled with
+    `writeString8()` plus version-dependent fields, and `service` can only
+    write `i32`/`s16`/binders.
+  - The emulator console (`adb emu`) has no clipboard command.
+
+  Reading and clearing *are* reachable (`service call clipboard 3/4/9` with
+  the right signature is accepted for the shell uid, which holds
+  `READ_CLIPBOARD_IN_BACKGROUND`), but no script uses them. On an emulator
+  only, the gRPC control API exposes `setClipboard` / `getClipboard` (see
+  `$ANDROID_HOME/emulator/lib/emulator_controller.proto`); that needs a gRPC
+  client and the emulator's auth token, and is not wired up here.
+
+Removed rather than repaired: `clipboard.py`, in v0.6.0. Its surviving code
+path called `service call clipboard 1` with the pre-Android-10 signature and
+always failed, and writing the clipboard is not reachable from adb (above), so
+the script could not be made to do what it advertised.
