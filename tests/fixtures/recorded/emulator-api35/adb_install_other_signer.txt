@@ -1,0 +1,8 @@
+Serving...
+Performing Incremental Install
+
+Exception occurred while executing 'install-incremental':
+java.lang.IllegalArgumentException: Incremental installation not allowed.
+	at com.android.server.pm.PackageInstallerSession.<init>(PackageInstallerSession.java:1239)
+	at com.android.server.pm.Packa
+Performing Streamed Install

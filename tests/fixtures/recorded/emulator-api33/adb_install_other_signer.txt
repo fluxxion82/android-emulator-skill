@@ -1,0 +1,4 @@
+Serving...
+Performing Incremental Install
+Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: Existing package com.example.composefixture signatures do not match newer version; ignoring!]
+Performing Streamed Install
