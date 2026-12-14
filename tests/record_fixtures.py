@@ -81,9 +81,9 @@ Usage
 Requires a booted device or emulator. Re-run after an Android version bump and
 commit the diff: a fixture that changes shape is exactly the signal you want.
 
-The install and launch fixtures (``adb_install_*``, ``am_start_w_*``,
-``launch_*``, ``pidof_after_crash_on_launch``) first build the compose
-scaffold's APKs in a temporary copy, so they need ``gradle`` on PATH,
+The install, launch and lifecycle fixtures (``adb_install_*``, ``am_start_w_*``,
+``launch_*``, ``pidof_after_crash_on_launch``, ``lifecycle_*``) first build the
+compose scaffold's APKs in a temporary copy, so they need ``gradle`` on PATH,
 ANDROID_HOME and a JDK 17 (JAVA_HOME). They install and uninstall
 ``com.example.composefixture`` and ``com.example.composefixture.other`` and
 leave the scaffold's debug APK installed::
@@ -5165,6 +5165,709 @@ def _launch_with_other_app_crash(serial: str, extra: dict) -> bytes:
     return records
 
 
+# --- lifecycle.py --process-death: the state screen sent home, killed, come back to ---
+
+_STATE_ACTIVITY = f"{COMPOSE_PACKAGE}/.StateActivity"
+# What a launcher sends for the app's icon, as `am start` arguments (am adds
+# FLAG_ACTIVITY_NEW_TASK itself).
+_LAUNCHER_INTENT = (
+    "-a",
+    "android.intent.action.MAIN",
+    "-c",
+    "android.intent.category.LAUNCHER",
+    "-n",
+    _DEFAULT_ACTIVITY,
+)
+# What app_launcher.py --launch sends: the same action and component, no category.
+_NO_CATEGORY_INTENT = ("-n", _DEFAULT_ACTIVITY, "-a", "android.intent.action.MAIN")
+# The extra DefaultActivity opens the state screen for. Extras take no part in
+# deciding whether two intents are the same one, so a task started with it is
+# a task started with the intent beside it.
+_OPEN_STATE = ("--ez", "open_state", "true")
+_STATE_TYPED = {"state_remember_field": "remembered", "state_saveable_field": "saved"}
+_STATE_CHECKBOX = "state_remember_checkbox"
+_PACKAGE_ACTIVITIES = ["shell", "dumpsys", "activity", "-p", COMPOSE_PACKAGE, "activities"]
+_RECENTS = ["shell", "dumpsys", "activity", "recents"]
+_AM_KILL = ["shell", "am", "kill", COMPOSE_PACKAGE]
+_KEY_HOME = ["shell", "input", "keyevent", "KEYCODE_HOME"]
+_KEY_APP_SWITCH = ["shell", "input", "keyevent", "KEYCODE_APP_SWITCH"]
+
+# `ActivityRecord{9c1ab58 u0 com.example.composefixture/.StateActivity} t10}` on
+# API 33, with a brace after the component that API 35 does not print.
+_FOCUSED_APP_RE = re.compile(r"mFocusedApp=ActivityRecord\{([0-9a-f]+) u\d+ (\S+?)\}? t\d+\}")
+_HIST_RE = re.compile(r"\* Hist +#\d+: ActivityRecord\{([0-9a-f]+) u\d+ (\S+?)\}? t\d+\}")
+# The task id each record line ends with, on either API level.
+_HIST_TASK_RE = re.compile(r"\* Hist +#\d+: ActivityRecord\{[0-9a-f]+ u\d+ \S+ t(\d+)\}")
+_RECORD_STATE_RE = re.compile(r"^\s+state=(\w+) .*finishing=", re.MULTILINE)
+_HAVE_STATE_RE = re.compile(r"^\s+mHaveState=(\w+) ", re.MULTILINE)
+_BOUNDS_RE = re.compile(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]")
+
+
+def _am_start_text(intent: tuple[str, ...]) -> str:
+    return "adb shell am start -W " + " ".join(intent)
+
+
+def _am_start_w(serial: str, intent: tuple[str, ...]) -> Capture:
+    return _run(["shell", "am", "start", "-W", *intent], serial, timeout=60)
+
+
+def _focused_app(focus_lines: str) -> tuple[str, str] | None:
+    """The focused activity record's id and component, from the ``mFocusedApp=`` line."""
+    match = _FOCUSED_APP_RE.search(focus_lines)
+    return (match.group(1), match.group(2)) if match else None
+
+
+def _activity_records(activities: str) -> list[dict]:
+    """The records a `dumpsys activity ... activities` lists, as it lists them: top first.
+
+    Each with its id, its component, its ``state=`` and its ``mHaveState=``.
+    """
+    matches = list(_HIST_RE.finditer(activities))
+    found = []
+    for index, match in enumerate(matches):
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(activities)
+        block = activities[match.end() : end]
+        state = _RECORD_STATE_RE.search(block)
+        have = _HAVE_STATE_RE.search(block)
+        found.append(
+            {
+                "id": match.group(1),
+                "component": match.group(2),
+                "state": state.group(1) if state else None,
+                "have_state": have.group(1) if have else None,
+            }
+        )
+    return found
+
+
+def _stacked_above(activities: str, back: dict) -> list[dict] | None:
+    """The package's records after a return that stacked a new launcher activity on its task.
+
+    That is: the focused record is the launcher activity and none of the
+    records the package had before the kill, the records are that one above
+    those, and every one of them is in the same task. None otherwise.
+    """
+    records = _activity_records(activities)
+    tasks = _HIST_TASK_RE.findall(activities)
+    stacked = (
+        back["focused_record_after"] not in back["records_before"]
+        and back["focused_component_after"] == _DEFAULT_ACTIVITY
+        and [record["component"] for record in records]
+        == [_DEFAULT_ACTIVITY, _STATE_ACTIVITY, _DEFAULT_ACTIVITY]
+        and [record["id"] for record in records]
+        == [back["focused_record_after"], *back["records_before"]]
+        and len(tasks) == len(records)
+        and len(set(tasks)) == 1
+    )
+    return records if stacked else None
+
+
+def _record_of(activities: str, component: str) -> dict:
+    """The topmost record of ``component``, or an empty dict."""
+    for record in _activity_records(activities):
+        if record["component"] == component:
+            return record
+    return {}
+
+
+def _task_intent(recents: str) -> str | None:
+    """The base intent of the fixture package's task in `dumpsys activity recents`."""
+    match = re.search(
+        rf"\* Recent #\d+: Task\{{[^}}\n]*:{re.escape(COMPOSE_PACKAGE)}\}}\n"
+        rf"(?:(?!\s*\* Recent #).*\n)*?\s+intent=\{{(.*)\}}\s*\n",
+        recents,
+    )
+    return match.group(1) if match else None
+
+
+def _state_node(screen: str, resource_id: str) -> dict[str, str]:
+    """One state-screen node's attributes, found by its resource id."""
+    match = re.search(rf'<node [^>]*resource-id="{re.escape(resource_id)}"[^>]*>', screen)
+    if match is None:
+        raise CaptureError(f"no {resource_id!r} node on the dumped screen")
+    return dict(re.findall(r'([\w-]+)="([^"]*)"', match.group(0)))
+
+
+def _state_values(screen: str) -> dict[str, str]:
+    """Each field's text and the checkbox's ``checked``, by resource id."""
+    values = {resource_id: _state_node(screen, resource_id)["text"] for resource_id in _STATE_TYPED}
+    values[_STATE_CHECKBOX] = _state_node(screen, _STATE_CHECKBOX)["checked"]
+    return values
+
+
+def _centre(bounds: str) -> tuple[str, str]:
+    match = _BOUNDS_RE.fullmatch(bounds)
+    if match is None:
+        raise CaptureError(f"unreadable bounds {bounds!r}")
+    left, top, right, bottom = (int(value) for value in match.groups())
+    return str((left + right) // 2), str((top + bottom) // 2)
+
+
+def _recents_cards(screen: str) -> list[dict[str, str]]:
+    """The task cards on a dumped Recents screen: a clickable node holding a snapshot.
+
+    Found by structure, because the card itself is not labelled on every API
+    level: each is returned with its own attributes and its snapshot's bounds.
+    """
+    root = ET.fromstring(_trim_hierarchy(screen))
+    cards = []
+    for node in root.iter("node"):
+        if node.get("clickable") != "true":
+            continue
+        snapshots = [
+            child for child in node if child.get("resource-id", "").endswith(":id/snapshot")
+        ]
+        if snapshots:
+            cards.append({**node.attrib, "snapshot_bounds": snapshots[0].get("bounds", "")})
+    return cards
+
+
+def _pidof_answer(capture: Capture) -> dict:
+    return {
+        "exit": capture.returncode,
+        "stdout": capture.stdout.strip(),
+        "stderr": capture.stderr.strip(),
+    }
+
+
+class _ProcessDeath:
+    """The state screen opened, typed into, sent home and killed there; what each step read.
+
+    ``start_intent`` is the intent the task is started with, beside the extra
+    that opens the state screen: the task's base intent.
+    """
+
+    def __init__(self, serial: str, start_intent: tuple[str, ...]) -> None:
+        self.serial = serial
+        self.start_intent = start_intent
+        self.launch: Capture | None = None
+        self.screen_before: Capture | None = None
+        self.focus_before: Capture | None = None
+        self.activities_resumed: Capture | None = None
+        self.foreground_kill: Capture | None = None
+        self.focus_after_home: Capture | None = None
+        self.paused_kill: Capture | None = None
+        self.activities_paused: Capture | None = None
+        self.activities_stopped: Capture | None = None
+        self.background_kill: Capture | None = None
+        self.pidof_gone: Capture | None = None
+        self.recents: Capture | None = None
+        self.record_id = ""
+        self.pid_before = ""
+        self.records_before: list[str] = []
+
+    def dump(self) -> Capture:
+        """One hierarchy dump, asked again while uiautomator answers without a document."""
+        for _ in range(5):
+            answer = _run(_DUMP, self.serial, timeout=60)
+            if "</hierarchy>" in answer.text:
+                return answer
+            time.sleep(1)
+        raise CaptureError(f"five dumps without a hierarchy; the last: {answer.text[:160]!r}")
+
+    def pid(self) -> str:
+        answer = _pidof(self.serial, COMPOSE_PACKAGE)
+        if answer.returncode != 0 or not answer.stdout.strip().isdigit():
+            raise CaptureError(f"pidof named no single pid: {_pidof_answer(answer)}")
+        return answer.stdout.strip()
+
+    def await_pid(self, what: str) -> str:
+        """The package's pid once `pidof` names one.
+
+        After a return the focus lines can name the task's record before the
+        process that will host it exists: on API 33 `pidof` found nothing
+        right after the Recents card's tap had moved the focus.
+        """
+        deadline = time.monotonic() + 20
+        while True:
+            answer = _pidof(self.serial, COMPOSE_PACKAGE)
+            if answer.returncode == 0 and answer.stdout.strip().isdigit():
+                return answer.stdout.strip()
+            if time.monotonic() > deadline:
+                raise CaptureError(f"{what}: 20 s on, pidof answered {_pidof_answer(answer)}")
+            time.sleep(0.5)
+
+    def await_focus(self, component: str | None, what: str) -> Capture:
+        """The focus lines once they name ``component`` (None: any of the package's)."""
+        deadline = time.monotonic() + 20
+        while True:
+            focus = _run(_FOCUS_LINES, self.serial)
+            app = _focused_app(focus.text)
+            wanted = app is not None and (
+                app[1] == component
+                if component is not None
+                else app[1].startswith(f"{COMPOSE_PACKAGE}/")
+            )
+            if wanted:
+                return focus
+            if time.monotonic() > deadline:
+                raise CaptureError(f"{what}: 20 s on, the focus lines were {focus.text.strip()!r}")
+            time.sleep(0.5)
+
+    def _tap(self, resource_id: str) -> None:
+        x, y = _centre(_state_node(self.dump().text, resource_id)["bounds"])
+        _run(["shell", "input", "tap", x, y], self.serial)
+        time.sleep(1)
+
+    def open_and_fill(self) -> None:
+        """A fresh task on the state screen, both fields typed into and the checkbox ticked."""
+        serial = self.serial
+        _run(_COMPOSE_FORCE_STOP, serial)
+        self.launch = _am_start_w(serial, (*self.start_intent, *_OPEN_STATE))
+        if self.launch.returncode != 0 or "Status: ok" not in self.launch.stdout:
+            raise CaptureError(f"the state screen did not open: {self.launch.text.strip()[:200]!r}")
+        self.await_focus(_STATE_ACTIVITY, "after the launch")
+        for resource_id, text in _STATE_TYPED.items():
+            self._tap(resource_id)
+            _run(["shell", "input", "text", text], serial)
+            time.sleep(1)
+        self._tap(_STATE_CHECKBOX)
+        self.screen_before = self.dump()
+        shown = _state_values(self.screen_before.text)
+        if shown != {**_STATE_TYPED, _STATE_CHECKBOX: "true"}:
+            raise CaptureError(f"the state screen does not hold what was typed: {shown}")
+        self.focus_before = self.await_focus(_STATE_ACTIVITY, "before HOME")
+        self.record_id = (_focused_app(self.focus_before.text) or ("", ""))[0]
+        self.activities_resumed = _run(_PACKAGE_ACTIVITIES, serial)
+        top = _record_of(self.activities_resumed.text, _STATE_ACTIVITY)
+        if top.get("state") != "RESUMED" or top.get("id") != self.record_id:
+            raise CaptureError(f"the state screen's record is not the resumed one: {top}")
+        self.pid_before = self.pid()
+
+    def kill_in_foreground(self) -> dict:
+        """`am kill` with the state screen in front; pidof asked four times after."""
+        self.foreground_kill = _run(_AM_KILL, self.serial)
+        answers = []
+        for _ in range(4):
+            time.sleep(0.5)
+            answers.append(_pidof_answer(_pidof(self.serial, COMPOSE_PACKAGE)))
+        alive = {"exit": 0, "stdout": self.pid_before, "stderr": ""}
+        if any(answer != alive for answer in answers):
+            raise CaptureError(
+                f"`am kill` with the app in front did not leave pid {self.pid_before}: {answers}"
+            )
+        self.await_focus(_STATE_ACTIVITY, "after `am kill` in the foreground")
+        return {"pid_before": self.pid_before, "pidof_after": answers}
+
+    def home(self) -> None:
+        _run(_KEY_HOME, self.serial)
+
+    def home_and_kill_while_paused(self) -> dict | None:
+        """HOME, the focus lines, then `am kill` between two dumps of the activities.
+
+        Returns the state screen's record as the dump before the kill had it
+        and as the dump after had it, when the focus lines named another
+        package and both dumps say PAUSED for the record that was resumed.
+        Nothing is sent between HOME and the second dump but the kill, so the
+        record's state only moves on (RESUMED, PAUSING, PAUSED, STOPPING,
+        STOPPED): PAUSED on both sides of the kill is PAUSED while it was sent.
+        None otherwise, and the pass is run again.
+        """
+        serial = self.serial
+        _run(_KEY_HOME, serial)
+        self.focus_after_home = _run(_FOCUS_LINES, serial)
+        before = _run(_PACKAGE_ACTIVITIES, serial)
+        self.paused_kill = _run(_AM_KILL, serial)
+        self.activities_paused = _run(_PACKAGE_ACTIVITIES, serial)
+        app = _focused_app(self.focus_after_home.text)
+        records = {
+            "record_before_kill": _record_of(before.text, _STATE_ACTIVITY),
+            "record_after_kill": _record_of(self.activities_paused.text, _STATE_ACTIVITY),
+        }
+        paused = all(
+            record.get("state") == "PAUSED" and record.get("id") == self.record_id
+            for record in records.values()
+        )
+        if app is None or app[1].startswith(f"{COMPOSE_PACKAGE}/") or not paused:
+            return None
+        return records
+
+    def await_stopped(self) -> tuple[Capture, dict]:
+        """Poll the package's activities until the state screen's record says STOPPED.
+
+        Each poll keeps the record's state, its ``mHaveState`` and the process's
+        ``oom_score_adj``. Returns the dump that said STOPPED and what was polled,
+        with `pidof`'s answer once it had.
+        """
+        serial = self.serial
+        polls = []
+        deadline = time.monotonic() + 30
+        while True:
+            activities = _run(_PACKAGE_ACTIVITIES, serial)
+            top = _record_of(activities.text, _STATE_ACTIVITY)
+            adj = _run(["shell", "cat", f"/proc/{self.pid_before}/oom_score_adj"], serial)
+            polls.append(
+                {
+                    "state": top.get("state"),
+                    "have_state": top.get("have_state"),
+                    "oom_score_adj": adj.text.strip(),
+                }
+            )
+            if top.get("state") == "STOPPED":
+                self.records_before = [
+                    record["id"] for record in _activity_records(activities.text)
+                ]
+                break
+            if time.monotonic() > deadline:
+                raise CaptureError(f"30 s after HOME the state screen was not STOPPED: {polls[-1]}")
+            time.sleep(0.2)
+        alive = _pidof_answer(_pidof(serial, COMPOSE_PACKAGE))
+        if alive != {"exit": 0, "stdout": self.pid_before, "stderr": ""}:
+            raise CaptureError(f"pid {self.pid_before} was not there once stopped: {alive}")
+        return activities, {"polls": polls, "pidof_when_stopped": alive}
+
+    def kill_in_background(self) -> tuple[Capture, Capture, dict]:
+        """`am kill` on the stopped app, then pidof until it finds no process.
+
+        Returns the kill, the first `pidof` that found no process (exit 1, both
+        streams empty) and the evidence: every answer on the way, and what
+        system_server logged about the pid.
+        """
+        serial = self.serial
+        kill = _run(_AM_KILL, serial)
+        answers = []
+        deadline = time.monotonic() + 15
+        while True:
+            gone = _pidof(serial, COMPOSE_PACKAGE)
+            answers.append(_pidof_answer(gone))
+            if gone.returncode == 1 and not gone.stdout and not gone.stderr:
+                break
+            if time.monotonic() > deadline:
+                raise CaptureError(f"15 s after `am kill`, pidof still answered {answers[-1]}")
+            time.sleep(0.2)
+        log = _logcat_text(["-d", "-b", "system", "-v", "brief", "-s", "ActivityManager"], serial)
+        said = re.findall(rf"Killing {self.pid_before}:{re.escape(COMPOSE_PACKAGE)}/[^\r\n]*", log)
+        if not said:
+            raise CaptureError(f"system_server logged no kill of pid {self.pid_before}")
+        return (
+            kill,
+            gone,
+            {"pid_before": self.pid_before, "pidof_after": answers, "system_server_said": said[-1]},
+        )
+
+    def come_back(self, intent: tuple[str, ...]) -> tuple[Capture, Capture]:
+        """`am start -W <intent>`, then the focus lines once the package has the focus."""
+        started = _am_start_w(self.serial, intent)
+        if started.returncode != 0 or "Status: ok" not in started.stdout:
+            raise CaptureError(f"{_am_start_text(intent)}: {started.text.strip()[:200]!r}")
+        return started, self.await_focus(None, "after the return")
+
+    def came_back_as(self, focus: Capture) -> dict:
+        """Who has the focus after a return, beside who had it before the kill.
+
+        ``records_before`` is every record the package had, top first, in the
+        dump that said STOPPED before the kill: a record is new only when it
+        is none of them.
+        """
+        record, component = _focused_app(focus.text) or ("", "")
+        return {
+            "focused_record_before": self.record_id,
+            "records_before": list(self.records_before),
+            "focused_record_after": record,
+            "focused_component_after": component,
+            "pid_before": self.pid_before,
+            "pid_after": self.await_pid("after the return"),
+        }
+
+
+_PAUSED_KILL_ATTEMPTS = 5
+
+
+def _killed_state_screen(
+    serial: str, start_intent: tuple[str, ...], *, paused_kill: bool = False
+) -> tuple[_ProcessDeath, dict]:
+    """The steps every lifecycle run shares, up to the process being gone.
+
+    With ``paused_kill`` an `am kill` is also sent right after HOME, and the
+    whole pass is repeated (up to five times) until a dump on each side of
+    that kill says the activity was only paused.
+    """
+    _scaffold_installed(serial)
+    facts: dict = {"start_intent": _am_start_text((*start_intent, *_OPEN_STATE))}
+    for attempt in range(1, _PAUSED_KILL_ATTEMPTS + 1):
+        run = _ProcessDeath(serial, start_intent)
+        run.open_and_fill()
+        facts["foreground_kill"] = run.kill_in_foreground()
+        if not paused_kill:
+            run.home()
+            break
+        paused = run.home_and_kill_while_paused()
+        if paused is not None:
+            facts["paused_kill"] = {"attempt": attempt, **paused}
+            break
+    else:
+        raise CaptureError(
+            f"{_PAUSED_KILL_ATTEMPTS} passes, and `am kill` never reached the app "
+            "while its activity was only paused"
+        )
+    stopped, facts["stopped"] = run.await_stopped()
+    kill, gone, facts["background_kill"] = run.kill_in_background()
+    recents = _run(_RECENTS, serial)
+    facts["task_intent"] = _task_intent(recents.text)
+    if facts["task_intent"] is None:
+        raise CaptureError("`dumpsys activity recents` lists no task of the fixture package")
+    run.activities_stopped = stopped
+    run.background_kill = kill
+    run.pidof_gone = gone
+    run.recents = recents
+    return run, facts
+
+
+def _stash_text_twins(first_half: str, twins: dict[str, tuple[Capture | None, dict]]) -> None:
+    for name, (capture, provenance) in twins.items():
+        if capture is None:
+            raise CaptureError(f"{first_half} captured nothing for {name}")
+        _TEXT_TWINS[name] = (capture, provenance)
+
+
+def _lifecycle_kill_and_return(_scratch: Path, serial: str, extra: dict) -> Capture:
+    """`am kill` on the stopped fixture app; its run holds every `lifecycle_*` twin up to
+    the return by the launcher's intent.
+
+    The task is started as a launcher starts it and the state screen opened
+    above the launcher activity. Both fields are typed into and the checkbox
+    ticked. Then, each step with what was read after it: `am kill` with the
+    app in front; HOME; `am kill` again while the activity is only paused; the
+    wait for STOPPED; `am kill` once stopped (this fixture); `pidof` until the
+    process is gone; and the launcher's intent sent again.
+    """
+    run, facts = _killed_state_screen(serial, _LAUNCHER_INTENT, paused_kill=True)
+    started, focus = run.come_back(_LAUNCHER_INTENT)
+    back = run.came_back_as(focus)
+    screen = run.dump()
+    if (
+        back["focused_record_after"] != run.record_id
+        or back["focused_component_after"] != _STATE_ACTIVITY
+        or back["pid_after"] == run.pid_before
+    ):
+        raise CaptureError(f"the launcher's intent did not bring the state screen back: {back}")
+    facts["return"] = {"intent": _am_start_text(_LAUNCHER_INTENT), **back}
+    facts["screen_before"] = _state_values(run.screen_before.text)
+    facts["screen_after"] = _state_values(screen.text)
+    paused = {
+        "order": (
+            "HOME; the focus lines; an activities dump (record_before_kill); am kill; "
+            "the activities dump that is lifecycle_activities_paused (record_after_kill)"
+        ),
+        **facts["paused_kill"],
+    }
+    _stash_text_twins(
+        "lifecycle_am_kill_backgrounded",
+        {
+            "lifecycle_am_start_state_screen": (run.launch, {}),
+            "lifecycle_focus_before": (run.focus_before, {"focused_record": run.record_id}),
+            "lifecycle_state_screen_before": (run.screen_before, {}),
+            "lifecycle_activities_resumed": (run.activities_resumed, {}),
+            "lifecycle_am_kill_foreground": (run.foreground_kill, facts["foreground_kill"]),
+            "lifecycle_focus_after_home": (run.focus_after_home, paused),
+            "lifecycle_am_kill_paused": (
+                run.paused_kill,
+                {**paused, "pidof_when_stopped": facts["stopped"]["pidof_when_stopped"]},
+            ),
+            "lifecycle_activities_paused": (run.activities_paused, paused),
+            "lifecycle_activities_stopped": (run.activities_stopped, facts["stopped"]),
+            "lifecycle_pidof_gone": (run.pidof_gone, facts["background_kill"]),
+            "lifecycle_recents_launcher_task": (
+                run.recents,
+                {"task_intent": facts["task_intent"]},
+            ),
+            "lifecycle_return_launcher_intent": (started, facts["return"]),
+            "lifecycle_focus_after_launcher_return": (focus, facts["return"]),
+            "lifecycle_state_screen_after_launcher_return": (screen, facts["return"]),
+        },
+    )
+    extra.update(facts)
+    return run.background_kill
+
+
+def _lifecycle_return_by_recents(_scratch: Path, serial: str, extra: dict) -> Capture:
+    """The Recents screen after the kill, with the fixture app's card; then the card tapped.
+
+    The same steps as lifecycle_am_kill_backgrounded up to the process being
+    gone, then KEYCODE_APP_SWITCH and a dump a second until one holds a task
+    card (each dump's node count, card count and texts go into the manifest as
+    ``recents_polls``). The card across the middle of the screen is tapped on
+    its snapshot.
+    """
+    run, facts = _killed_state_screen(serial, _LAUNCHER_INTENT)
+    _run(_KEY_APP_SWITCH, serial)
+    polls = []
+    deadline = time.monotonic() + 40
+    while True:
+        time.sleep(1)
+        overview = run.dump()
+        cards = _recents_cards(overview.text)
+        polls.append(
+            {
+                "nodes": overview.text.count("<node "),
+                "cards": len(cards),
+                "texts": sorted(set(re.findall(r' text="([^"]+)"', overview.text))),
+            }
+        )
+        if cards and len(polls) > 1 and polls[-2]["cards"] == len(cards):
+            break
+        if time.monotonic() > deadline:
+            raise CaptureError(f"40 s after APP_SWITCH no steady task card: {polls[-1]}")
+    width = int(_BOUNDS_RE.search(overview.text).group(3))
+    centred = [
+        card
+        for card in cards
+        if int(_BOUNDS_RE.fullmatch(card["bounds"]).group(1))
+        < width // 2
+        < int(_BOUNDS_RE.fullmatch(card["bounds"]).group(3))
+    ]
+    if len(centred) != 1:
+        raise CaptureError(f"expected one card across the middle of Recents, found {centred}")
+    x, y = _centre(centred[0]["snapshot_bounds"])
+    _run(["shell", "input", "tap", x, y], serial)
+    focus = run.await_focus(None, "after the Recents card was tapped")
+    back = run.came_back_as(focus)
+    screen = run.dump()
+    if (
+        back["focused_record_after"] != run.record_id
+        or back["focused_component_after"] != _STATE_ACTIVITY
+        or back["pid_after"] == run.pid_before
+    ):
+        raise CaptureError(f"the Recents card did not bring the state screen back: {back}")
+    card = {
+        "cards_on_screen": len(cards),
+        "tapped": f"input tap {x} {y}",
+        "card_resource_id": centred[0].get("resource-id", ""),
+        "card_content_desc": centred[0].get("content-desc", ""),
+        "card_bounds": centred[0]["bounds"],
+    }
+    facts["recents_polls"] = polls
+    facts["card"] = card
+    facts["return"] = {"route": "the Recents card", **back}
+    facts["screen_before"] = _state_values(run.screen_before.text)
+    facts["screen_after"] = _state_values(screen.text)
+    _stash_text_twins(
+        "lifecycle_recents_screen",
+        {
+            "lifecycle_focus_after_recents_return": (focus, facts["return"]),
+            "lifecycle_state_screen_after_recents_return": (screen, facts["return"]),
+        },
+    )
+    extra.update(facts)
+    return overview
+
+
+def _lifecycle_return_without_category(_scratch: Path, serial: str, extra: dict) -> Capture:
+    """A launcher-started task returned to with the intent app_launcher.py sends.
+
+    The same steps as lifecycle_am_kill_backgrounded up to the process being
+    gone; then `am start -W -n <launcher activity> -a android.intent.action.MAIN`,
+    which is the launcher's intent without its category.
+    """
+    run, facts = _killed_state_screen(serial, _LAUNCHER_INTENT)
+    started, focus = run.come_back(_NO_CATEGORY_INTENT)
+    back = run.came_back_as(focus)
+    activities = _run(_PACKAGE_ACTIVITIES, serial)
+    records = _stacked_above(activities.text, back)
+    if records is None:
+        raise CaptureError(
+            "expected a new launcher activity above the task's two, in their task; "
+            f"focus {back}, records {_activity_records(activities.text)}"
+        )
+    facts["return"] = {"intent": _am_start_text(_NO_CATEGORY_INTENT), **back}
+    facts["records_after"] = records
+    _stash_text_twins(
+        "lifecycle_return_without_category",
+        {
+            "lifecycle_focus_after_return_without_category": (focus, facts["return"]),
+            "lifecycle_activities_after_return_without_category": (
+                activities,
+                {"records_after": records},
+            ),
+        },
+    )
+    extra.update(facts)
+    return started
+
+
+def _lifecycle_task_without_category(_scratch: Path, serial: str, extra: dict) -> Capture:
+    """A task started without the launcher category: its own intent, then the launcher's.
+
+    The task is started as app_launcher.py starts one. After the kill it is
+    returned to with that same intent; then sent home and killed again, and
+    returned to with the launcher's intent.
+    """
+    run, facts = _killed_state_screen(serial, _NO_CATEGORY_INTENT)
+    recents = run.recents
+    same, focus_same = run.come_back(_NO_CATEGORY_INTENT)
+    back_same = run.came_back_as(focus_same)
+    if (
+        back_same["focused_record_after"] != run.record_id
+        or back_same["focused_component_after"] != _STATE_ACTIVITY
+        or back_same["pid_after"] == run.pid_before
+    ):
+        raise CaptureError(
+            f"the task's own intent did not bring the state screen back: {back_same}"
+        )
+    facts["return_same_intent"] = {"intent": _am_start_text(_NO_CATEGORY_INTENT), **back_same}
+    run.pid_before = back_same["pid_after"]
+    run.home()
+    _stopped, facts["stopped_again"] = run.await_stopped()
+    _kill, _gone, facts["background_kill_again"] = run.kill_in_background()
+    other, focus_other = run.come_back(_LAUNCHER_INTENT)
+    back_other = run.came_back_as(focus_other)
+    activities = _run(_PACKAGE_ACTIVITIES, serial)
+    records = _stacked_above(activities.text, back_other)
+    if records is None:
+        raise CaptureError(
+            "expected the launcher's intent to open a new launcher activity above the "
+            f"task's two, in their task: focus {back_other}, "
+            f"records {_activity_records(activities.text)}"
+        )
+    facts["return_launcher_intent"] = {
+        "intent": _am_start_text(_LAUNCHER_INTENT),
+        **back_other,
+        "records_after": records,
+    }
+    _stash_text_twins(
+        "lifecycle_recents_task_without_category",
+        {
+            "lifecycle_return_same_intent_without_category": (same, facts["return_same_intent"]),
+            "lifecycle_focus_after_return_same_intent": (focus_same, facts["return_same_intent"]),
+            "lifecycle_return_launcher_intent_to_other_task": (
+                other,
+                facts["return_launcher_intent"],
+            ),
+            "lifecycle_focus_after_launcher_intent_to_other_task": (
+                focus_other,
+                facts["return_launcher_intent"],
+            ),
+            "lifecycle_activities_after_launcher_intent_to_other_task": (
+                activities,
+                {"records_after": records},
+            ),
+        },
+    )
+    extra.update(facts)
+    return recents
+
+
+def _lifecycle_steps(start_intent: tuple[str, ...], *, paused_kill: bool = False) -> str:
+    """The manifest's account of what :func:`_killed_state_screen` does before the kill."""
+    return (
+        f"adb install {SCAFFOLD_APK} (neither fixture package installed); "
+        f"adb shell am force-stop {COMPOSE_PACKAGE}; "
+        f"{_am_start_text((*start_intent, *_OPEN_STATE))}; both fields tapped and typed into "
+        "and the checkbox tapped (adb shell input tap, input text); "
+        f"adb shell am kill {COMPOSE_PACKAGE} with the app in front; "
+        "adb shell input keyevent KEYCODE_HOME; "
+        + (
+            f"adb shell dumpsys activity -p {COMPOSE_PACKAGE} activities, "
+            f"adb shell am kill {COMPOSE_PACKAGE} and that dump again, both dumps saying "
+            "the state screen's record is PAUSED; "
+            if paused_kill
+            else ""
+        )
+        + f"adb shell dumpsys activity -p {COMPOSE_PACKAGE} activities every 0.2 s until the "
+        "state screen's record says STOPPED"
+    )
+
+
 FIXTURES: list[Fixture] = [
     # --- device discovery -------------------------------------------------
     Fixture(
@@ -9625,6 +10328,385 @@ FIXTURES: list[Fixture] = [
         timeout=600,
         teardown=[["shell", "am", "force-stop", COMPOSE_PACKAGE]],
     ),
+    # --- lifecycle.py --process-death: kill a backgrounded app, come back (v0.11.0) ---
+    Fixture(
+        name="lifecycle_am_kill_backgrounded",
+        emulator_only=True,
+        args=_AM_KILL,
+        command=(
+            f"{_lifecycle_steps(_LAUNCHER_INTENT, paused_kill=True)}; "
+            f"adb shell am kill {COMPOSE_PACKAGE}: this is that kill"
+        ),
+        description=(
+            "What `am kill <package>` prints, on which stream, and its exit status, when the "
+            "package's activity is stopped behind the launcher. The manifest carries what the "
+            "command itself does not say: the pid before, every `pidof` answer after until one "
+            "found no process, and system_server's own line about that pid. The whole run's "
+            "evidence is on this entry; the other lifecycle_* fixtures of the run each name it."
+        ),
+        capture_with=_lifecycle_kill_and_return,
+        record_both_streams=True,
+        timeout=900,
+        teardown=[_COMPOSE_FORCE_STOP],
+    ),
+    *[
+        Fixture(
+            name=name,
+            emulator_only=True,
+            ext=ext,
+            args=args,
+            command=f"recorded in lifecycle_am_kill_backgrounded's run: {command}",
+            description=description,
+            capture_with=_text_twin(name, "lifecycle_am_kill_backgrounded"),
+            post=post,
+            record_both_streams=both_streams,
+        )
+        for name, ext, args, post, both_streams, command, description in (
+            (
+                "lifecycle_am_start_state_screen",
+                "txt",
+                ["shell", "am", "start", "-W", *_LAUNCHER_INTENT, *_OPEN_STATE],
+                None,
+                True,
+                f"{_am_start_text((*_LAUNCHER_INTENT, *_OPEN_STATE))}, the app force-stopped",
+                "What `am start -W` reports for the launcher activity when that activity opens "
+                "another one from onCreate: the `Activity:` line names the activity that came "
+                "up, the state screen, not the one the intent named.",
+            ),
+            (
+                "lifecycle_focus_before",
+                "txt",
+                _FOCUS_LINES,
+                None,
+                False,
+                "the focus lines with the state screen in front, typed into",
+                "The focus lines before HOME: the state screen's activity record, whose id the "
+                "focus lines after each return are held against.",
+            ),
+            (
+                "lifecycle_state_screen_before",
+                "xml",
+                _DUMP,
+                _screen_of(
+                    COMPOSE_PACKAGE,
+                    require=('resource-id="state_title"', 'text="remembered"', 'text="saved"'),
+                ),
+                False,
+                "adb exec-out uiautomator dump /dev/tty, both fields typed into and the "
+                "checkbox ticked",
+                "The state screen before the process is killed: the field held by `remember` "
+                "reads 'remembered', the one held by `rememberSaveable` reads 'saved', and the "
+                "checkbox held by `remember` is checked. Each control has a resource id.",
+            ),
+            (
+                "lifecycle_activities_resumed",
+                "txt",
+                _PACKAGE_ACTIVITIES,
+                None,
+                False,
+                f"adb shell dumpsys activity -p {COMPOSE_PACKAGE} activities, the state screen "
+                "in front",
+                "The package's activity records while the state screen is in front: its record "
+                "says state=RESUMED, above the launcher activity's in one task.",
+            ),
+            (
+                "lifecycle_am_kill_foreground",
+                "txt",
+                _AM_KILL,
+                None,
+                True,
+                f"adb shell am kill {COMPOSE_PACKAGE}, the state screen in front",
+                "What `am kill <package>` prints, on which stream, and its exit status, while "
+                "the package's activity is in front. The manifest carries the pid before and "
+                "four `pidof` answers after, half a second apart.",
+            ),
+            (
+                "lifecycle_focus_after_home",
+                "txt",
+                _FOCUS_LINES,
+                None,
+                False,
+                "the focus lines read right after adb shell input keyevent KEYCODE_HOME, "
+                "before lifecycle_am_kill_paused and lifecycle_activities_paused",
+                "The focus lines right after HOME. They were read before the dump in "
+                "lifecycle_activities_paused, which still says the state screen is PAUSED: "
+                "what the focus lines name at a moment the activity has not stopped.",
+            ),
+            (
+                "lifecycle_am_kill_paused",
+                "txt",
+                _AM_KILL,
+                None,
+                True,
+                f"adb shell am kill {COMPOSE_PACKAGE} sent after HOME, the focus lines and an "
+                "activities dump, before lifecycle_activities_paused",
+                "What `am kill <package>` prints, on which stream, and its exit status, when it "
+                "is sent after HOME while the activity is only paused. The manifest carries "
+                "the state screen's record as the activities dump before the kill had it and "
+                "as lifecycle_activities_paused, read after, has it (PAUSED in both), and "
+                "`pidof`'s answer once the activity had stopped.",
+            ),
+            (
+                "lifecycle_activities_paused",
+                "txt",
+                _PACKAGE_ACTIVITIES,
+                None,
+                False,
+                f"adb shell dumpsys activity -p {COMPOSE_PACKAGE} activities, read after HOME, "
+                "the focus lines and lifecycle_am_kill_paused",
+                "The package's activity records right after HOME and that kill: the state "
+                "screen's record says state=PAUSED. The manifest carries the record as a "
+                "dump of the same command had it before the kill.",
+            ),
+            (
+                "lifecycle_activities_stopped",
+                "txt",
+                _PACKAGE_ACTIVITIES,
+                None,
+                False,
+                f"adb shell dumpsys activity -p {COMPOSE_PACKAGE} activities, polled every "
+                "0.2 s after HOME: the first that says the state screen's record is STOPPED",
+                "The package's activity records once the state screen's record says "
+                "state=STOPPED. The manifest's polls keep, for each poll on the way, the "
+                "record's state, its mHaveState and the process's oom_score_adj.",
+            ),
+            (
+                "lifecycle_pidof_gone",
+                "txt",
+                ["shell", "pidof", COMPOSE_PACKAGE],
+                None,
+                True,
+                f"adb shell pidof {COMPOSE_PACKAGE}, asked every 0.2 s after the kill: the "
+                "first that found no process",
+                "What `pidof <package>` answers once `am kill` has removed the process: both "
+                "streams and the exit status, which is what tells a process that is gone from "
+                "a call that failed.",
+            ),
+            (
+                "lifecycle_recents_launcher_task",
+                "txt",
+                _RECENTS,
+                None,
+                False,
+                "adb shell dumpsys activity recents, after the kill",
+                "The recent tasks after the kill. The fixture app's task is still there with "
+                "both its activity records, and its `intent=` line is the intent the task was "
+                "started with: the launcher's, category included.",
+            ),
+            (
+                "lifecycle_return_launcher_intent",
+                "txt",
+                ["shell", "am", "start", "-W", *_LAUNCHER_INTENT],
+                None,
+                True,
+                f"{_am_start_text(_LAUNCHER_INTENT)}, after the kill",
+                "What `am start -W` reports when the launcher's intent is sent to a task that "
+                "was started with it and whose process has been killed: its text, its stream "
+                "and its exit status. The manifest carries the focused record and the pid "
+                "before the kill and after this return.",
+            ),
+            (
+                "lifecycle_focus_after_launcher_return",
+                "txt",
+                _FOCUS_LINES,
+                None,
+                False,
+                "the focus lines after lifecycle_return_launcher_intent",
+                "The focus lines after the return by the launcher's intent.",
+            ),
+            (
+                "lifecycle_state_screen_after_launcher_return",
+                "xml",
+                _DUMP,
+                _screen_of(COMPOSE_PACKAGE, require=('resource-id="state_title"',)),
+                False,
+                "adb exec-out uiautomator dump /dev/tty, after lifecycle_return_launcher_intent",
+                "The state screen after the process was killed and the task returned to by "
+                "the launcher's intent, in a new process: what each of the three controls "
+                "holds now, beside lifecycle_state_screen_before.",
+            ),
+        )
+    ],
+    Fixture(
+        name="lifecycle_recents_screen",
+        emulator_only=True,
+        ext="xml",
+        args=_DUMP,
+        command=(
+            f"{_lifecycle_steps(_LAUNCHER_INTENT)}; adb shell am kill {COMPOSE_PACKAGE}; "
+            f"adb shell pidof {COMPOSE_PACKAGE} until it finds no process; "
+            "adb shell input keyevent KEYCODE_APP_SWITCH; adb exec-out uiautomator dump "
+            "/dev/tty every second until two in a row hold the same number of task cards: "
+            "this is the second"
+        ),
+        description=(
+            "The Recents screen after the fixture app's process was killed, with its task's "
+            "card. A card is found by structure, a clickable node holding a snapshot, and the "
+            "manifest says which resource id and content description the tapped card had, how "
+            "many cards were on screen, and what each dump on the way held (recents_polls)."
+        ),
+        capture_with=_lifecycle_return_by_recents,
+        post=_trim_hierarchy,
+        timeout=900,
+        teardown=[_COMPOSE_FORCE_STOP],
+    ),
+    *[
+        Fixture(
+            name=name,
+            emulator_only=True,
+            ext=ext,
+            args=args,
+            command=f"recorded in lifecycle_recents_screen's run: {command}",
+            description=description,
+            capture_with=_text_twin(name, "lifecycle_recents_screen"),
+            post=post,
+        )
+        for name, ext, args, post, command, description in (
+            (
+                "lifecycle_focus_after_recents_return",
+                "txt",
+                _FOCUS_LINES,
+                None,
+                "the focus lines after the card's snapshot was tapped (adb shell input tap)",
+                "The focus lines after the return by the Recents card. The manifest carries "
+                "the focused record and the pid before the kill and after this return.",
+            ),
+            (
+                "lifecycle_state_screen_after_recents_return",
+                "xml",
+                _DUMP,
+                _screen_of(COMPOSE_PACKAGE, require=('resource-id="state_title"',)),
+                "adb exec-out uiautomator dump /dev/tty, after the card was tapped",
+                "The state screen after the process was killed and the task returned to by "
+                "its Recents card, in a new process.",
+            ),
+        )
+    ],
+    Fixture(
+        name="lifecycle_return_without_category",
+        emulator_only=True,
+        args=["shell", "am", "start", "-W", *_NO_CATEGORY_INTENT],
+        command=(
+            f"{_lifecycle_steps(_LAUNCHER_INTENT)}; adb shell am kill {COMPOSE_PACKAGE}; "
+            f"adb shell pidof {COMPOSE_PACKAGE} until it finds no process; "
+            f"{_am_start_text(_NO_CATEGORY_INTENT)}: this is that am start"
+        ),
+        description=(
+            "What `am start -W` reports when a task started with the launcher's intent is "
+            "returned to, after its process was killed, with the intent app_launcher.py "
+            "--launch sends: the same action and component without the launcher category. "
+            "The manifest carries the focused record before the kill and after, and the "
+            "package's activity records after."
+        ),
+        capture_with=_lifecycle_return_without_category,
+        record_both_streams=True,
+        timeout=900,
+        teardown=[_COMPOSE_FORCE_STOP],
+    ),
+    *[
+        Fixture(
+            name=name,
+            emulator_only=True,
+            args=args,
+            command=f"recorded in lifecycle_return_without_category's run: {command}",
+            description=description,
+            capture_with=_text_twin(name, "lifecycle_return_without_category"),
+        )
+        for name, args, command, description in (
+            (
+                "lifecycle_focus_after_return_without_category",
+                _FOCUS_LINES,
+                "the focus lines after that am start",
+                "The focus lines after the return without the category: the launcher "
+                "activity, in a record that did not exist before the kill.",
+            ),
+            (
+                "lifecycle_activities_after_return_without_category",
+                _PACKAGE_ACTIVITIES,
+                f"adb shell dumpsys activity -p {COMPOSE_PACKAGE} activities, after that "
+                "am start",
+                "The package's activity records after the return without the category: a new "
+                "launcher activity above the state screen and the task's first launcher "
+                "activity, three records in one task.",
+            ),
+        )
+    ],
+    Fixture(
+        name="lifecycle_recents_task_without_category",
+        emulator_only=True,
+        args=_RECENTS,
+        command=(
+            f"{_lifecycle_steps(_NO_CATEGORY_INTENT)}; adb shell am kill {COMPOSE_PACKAGE}; "
+            f"adb shell pidof {COMPOSE_PACKAGE} until it finds no process; "
+            "adb shell dumpsys activity recents"
+        ),
+        description=(
+            "The recent tasks after the kill, for a task started the way app_launcher.py "
+            "--launch starts one: its `intent=` line has the action and the component and no "
+            "category. The manifest carries the run's evidence, the two returns included."
+        ),
+        capture_with=_lifecycle_task_without_category,
+        timeout=900,
+        teardown=[_COMPOSE_FORCE_STOP],
+    ),
+    *[
+        Fixture(
+            name=name,
+            emulator_only=True,
+            args=args,
+            command=f"recorded in lifecycle_recents_task_without_category's run: {command}",
+            description=description,
+            capture_with=_text_twin(name, "lifecycle_recents_task_without_category"),
+            record_both_streams=both_streams,
+        )
+        for name, args, both_streams, command, description in (
+            (
+                "lifecycle_return_same_intent_without_category",
+                ["shell", "am", "start", "-W", *_NO_CATEGORY_INTENT],
+                True,
+                f"{_am_start_text(_NO_CATEGORY_INTENT)}, after the kill",
+                "What `am start -W` reports when a task started without the launcher category "
+                "is returned to, after its process was killed, with that same intent.",
+            ),
+            (
+                "lifecycle_focus_after_return_same_intent",
+                _FOCUS_LINES,
+                False,
+                "the focus lines after lifecycle_return_same_intent_without_category",
+                "The focus lines after the return by the task's own intent.",
+            ),
+            (
+                "lifecycle_return_launcher_intent_to_other_task",
+                ["shell", "am", "start", "-W", *_LAUNCHER_INTENT],
+                True,
+                "after that return: adb shell input keyevent KEYCODE_HOME; the wait for "
+                f"STOPPED; adb shell am kill {COMPOSE_PACKAGE}; pidof until no process; "
+                f"{_am_start_text(_LAUNCHER_INTENT)}",
+                "What `am start -W` reports when the launcher's intent is sent to a task that "
+                "was started without the launcher category and whose process has been killed. "
+                "The manifest carries the ids of the package's activity records before the "
+                "kill, and the records after this return.",
+            ),
+            (
+                "lifecycle_focus_after_launcher_intent_to_other_task",
+                _FOCUS_LINES,
+                False,
+                "the focus lines after lifecycle_return_launcher_intent_to_other_task",
+                "The focus lines after the launcher's intent was sent to the task started "
+                "without the category: the launcher activity, in a new record.",
+            ),
+            (
+                "lifecycle_activities_after_launcher_intent_to_other_task",
+                _PACKAGE_ACTIVITIES,
+                False,
+                f"adb shell dumpsys activity -p {COMPOSE_PACKAGE} activities, after "
+                "lifecycle_return_launcher_intent_to_other_task",
+                "The package's activity records after the launcher's intent was sent to the "
+                "task started without the category: a new launcher activity above the state "
+                "screen and the task's first launcher activity, three records in one task.",
+            ),
+        )
+    ],
 ]
 
 

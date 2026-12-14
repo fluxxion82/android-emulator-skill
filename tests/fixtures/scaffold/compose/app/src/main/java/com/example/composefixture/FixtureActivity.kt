@@ -2,6 +2,7 @@ package com.example.composefixture
 
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.database.sqlite.SQLiteDatabase
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -46,11 +47,17 @@ import androidx.compose.ui.unit.dp
  *
  * No `testTagsAsResourceId`, so every node in the uiautomator dump has an EMPTY
  * `resource-id`. Recorded as `uiautomator_compose_default`.
+ *
+ * Started with `--ez open_state true` it opens [StateActivity] above itself,
+ * once: a recreated instance (one with saved state) does not open it again.
  */
 class DefaultActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         seedContainerFixtures(this)
+        if (savedInstanceState == null && intent.getBooleanExtra("open_state", false)) {
+            startActivity(Intent(this, StateActivity::class.java))
+        }
         setContent {
             MaterialTheme {
                 FixtureScreen(rootModifier = Modifier)

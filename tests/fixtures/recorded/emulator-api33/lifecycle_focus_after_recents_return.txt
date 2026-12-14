@@ -1,0 +1,2 @@
+  mCurrentFocus=null
+  mFocusedApp=ActivityRecord{f7cb6c6 u0 com.example.composefixture/.StateActivity} t21}

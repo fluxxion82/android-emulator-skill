@@ -61,6 +61,7 @@ CHANGES_THE_DEVICE = (
     ("am", "broadcast"),
     ("am", "profile"),
     ("am", "force-stop"),
+    ("am", "kill"),
     ("pm", "grant"),
     ("pm", "revoke"),
     ("pm", "clear"),
@@ -389,3 +390,12 @@ def test_the_word_rule_sees_into_quoted_inner_commands():
     assert not _changes_the_device(["shell", "wm", "size"])
     assert _changes_the_device(["shell", "wm", "size", "reset"])
     assert not _changes_the_device(["shell", "dumpsys", "input_method"])
+
+
+def test_am_kill_changes_the_device():
+    """`am kill` removes a process; a recorder that sends it is emulator-only."""
+    kill = ["shell", "am", "kill", "com.example.composefixture"]
+    assert _changes_the_device(kill)
+    assert not _changes_the_device(["shell", "pidof", "com.example.composefixture"])
+    sent_by = [fixture for fixture in rf.FIXTURES if fixture.args == kill]
+    assert sent_by and all(fixture.emulator_only for fixture in sent_by)

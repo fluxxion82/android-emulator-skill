@@ -1256,6 +1256,1089 @@
       "recorded_on": "macOS-27.0.1-arm64-arm-64bit"
     },
     {
+      "name": "lifecycle_activities_after_launcher_intent_to_other_task",
+      "file": "lifecycle_activities_after_launcher_intent_to_other_task.txt",
+      "command": "recorded in lifecycle_recents_task_without_category's run: adb shell dumpsys activity -p com.example.composefixture activities, after lifecycle_return_launcher_intent_to_other_task",
+      "description": "The package's activity records after the launcher's intent was sent to the task started without the category: a new launcher activity above the state screen and the task's first launcher activity, three records in one task.",
+      "catches": [],
+      "bytes": 24820,
+      "exit_status": 0,
+      "stream": "stdout",
+      "records_after": [
+        {
+          "id": "b68a41",
+          "component": "com.example.composefixture/.DefaultActivity",
+          "state": "RESUMED",
+          "have_state": "false"
+        },
+        {
+          "id": "9174d02",
+          "component": "com.example.composefixture/.StateActivity",
+          "state": "DESTROYED",
+          "have_state": "true"
+        },
+        {
+          "id": "42147f8",
+          "component": "com.example.composefixture/.DefaultActivity",
+          "state": "DESTROYED",
+          "have_state": "true"
+        }
+      ],
+      "recorded_at": "2026-12-14T01:45:48Z",
+      "recorded_on": "macOS-27.0.1-arm64-arm-64bit"
+    },
+    {
+      "name": "lifecycle_activities_after_return_without_category",
+      "file": "lifecycle_activities_after_return_without_category.txt",
+      "command": "recorded in lifecycle_return_without_category's run: adb shell dumpsys activity -p com.example.composefixture activities, after that am start",
+      "description": "The package's activity records after the return without the category: a new launcher activity above the state screen and the task's first launcher activity, three records in one task.",
+      "catches": [],
+      "bytes": 24823,
+      "exit_status": 0,
+      "stream": "stdout",
+      "records_after": [
+        {
+          "id": "a999ac1",
+          "component": "com.example.composefixture/.DefaultActivity",
+          "state": "RESUMED",
+          "have_state": "false"
+        },
+        {
+          "id": "e40a11c",
+          "component": "com.example.composefixture/.StateActivity",
+          "state": "DESTROYED",
+          "have_state": "true"
+        },
+        {
+          "id": "9890db5",
+          "component": "com.example.composefixture/.DefaultActivity",
+          "state": "DESTROYED",
+          "have_state": "true"
+        }
+      ],
+      "recorded_at": "2026-12-14T01:36:42Z",
+      "recorded_on": "macOS-27.0.1-arm64-arm-64bit"
+    },
+    {
+      "name": "lifecycle_activities_paused",
+      "file": "lifecycle_activities_paused.txt",
+      "command": "recorded in lifecycle_am_kill_backgrounded's run: adb shell dumpsys activity -p com.example.composefixture activities, read after HOME, the focus lines and lifecycle_am_kill_paused",
+      "description": "The package's activity records right after HOME and that kill: the state screen's record says state=PAUSED. The manifest carries the record as a dump of the same command had it before the kill.",
+      "catches": [],
+      "bytes": 31150,
+      "exit_status": 0,
+      "stream": "stdout",
+      "order": "HOME; the focus lines; an activities dump (record_before_kill); am kill; the activities dump that is lifecycle_activities_paused (record_after_kill)",
+      "attempt": 1,
+      "record_before_kill": {
+        "id": "7d8ed7",
+        "component": "com.example.composefixture/.StateActivity",
+        "state": "PAUSED",
+        "have_state": "false"
+      },
+      "record_after_kill": {
+        "id": "7d8ed7",
+        "component": "com.example.composefixture/.StateActivity",
+        "state": "PAUSED",
+        "have_state": "false"
+      },
+      "recorded_at": "2026-12-14T01:36:42Z",
+      "recorded_on": "macOS-27.0.1-arm64-arm-64bit"
+    },
+    {
+      "name": "lifecycle_activities_resumed",
+      "file": "lifecycle_activities_resumed.txt",
+      "command": "recorded in lifecycle_am_kill_backgrounded's run: adb shell dumpsys activity -p com.example.composefixture activities, the state screen in front",
+      "description": "The package's activity records while the state screen is in front: its record says state=RESUMED, above the launcher activity's in one task.",
+      "catches": [],
+      "bytes": 31109,
+      "exit_status": 0,
+      "stream": "stdout",
+      "recorded_at": "2026-12-14T01:36:42Z",
+      "recorded_on": "macOS-27.0.1-arm64-arm-64bit"
+    },
+    {
+      "name": "lifecycle_activities_stopped",
+      "file": "lifecycle_activities_stopped.txt",
+      "command": "recorded in lifecycle_am_kill_backgrounded's run: adb shell dumpsys activity -p com.example.composefixture activities, polled every 0.2 s after HOME: the first that says the state screen's record is STOPPED",
+      "description": "The package's activity records once the state screen's record says state=STOPPED. The manifest's polls keep, for each poll on the way, the record's state, its mHaveState and the process's oom_score_adj.",
+      "catches": [],
+      "bytes": 31075,
+      "exit_status": 0,
+      "stream": "stdout",
+      "polls": [
+        {
+          "state": "PAUSED",
+          "have_state": "false",
+          "oom_score_adj": "200"
+        },
+        {
+          "state": "PAUSED",
+          "have_state": "false",
+          "oom_score_adj": "200"
+        },
+        {
+          "state": "STOPPED",
+          "have_state": "true",
+          "oom_score_adj": "700"
+        }
+      ],
+      "pidof_when_stopped": {
+        "exit": 0,
+        "stdout": "9953",
+        "stderr": ""
+      },
+      "recorded_at": "2026-12-14T01:36:42Z",
+      "recorded_on": "macOS-27.0.1-arm64-arm-64bit"
+    },
+    {
+      "name": "lifecycle_am_kill_backgrounded",
+      "file": "lifecycle_am_kill_backgrounded.txt",
+      "command": "adb install app-debug.apk (neither fixture package installed); adb shell am force-stop com.example.composefixture; adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n com.example.composefixture/.DefaultActivity --ez open_state true; both fields tapped and typed into and the checkbox tapped (adb shell input tap, input text); adb shell am kill com.example.composefixture with the app in front; adb shell input keyevent KEYCODE_HOME; adb shell dumpsys activity -p com.example.composefixture activities, adb shell am kill com.example.composefixture and that dump again, both dumps saying the state screen's record is PAUSED; adb shell dumpsys activity -p com.example.composefixture activities every 0.2 s until the state screen's record says STOPPED; adb shell am kill com.example.composefixture: this is that kill",
+      "description": "What `am kill <package>` prints, on which stream, and its exit status, when the package's activity is stopped behind the launcher. The manifest carries what the command itself does not say: the pid before, every `pidof` answer after until one found no process, and system_server's own line about that pid. The whole run's evidence is on this entry; the other lifecycle_* fixtures of the run each name it.",
+      "catches": [],
+      "bytes": 0,
+      "exit_status": 0,
+      "stream": "empty",
+      "stdout_bytes": 0,
+      "stderr_bytes": 0,
+      "start_intent": "adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n com.example.composefixture/.DefaultActivity --ez open_state true",
+      "foreground_kill": {
+        "pid_before": "9953",
+        "pidof_after": [
+          {
+            "exit": 0,
+            "stdout": "9953",
+            "stderr": ""
+          },
+          {
+            "exit": 0,
+            "stdout": "9953",
+            "stderr": ""
+          },
+          {
+            "exit": 0,
+            "stdout": "9953",
+            "stderr": ""
+          },
+          {
+            "exit": 0,
+            "stdout": "9953",
+            "stderr": ""
+          }
+        ]
+      },
+      "paused_kill": {
+        "attempt": 1,
+        "record_before_kill": {
+          "id": "7d8ed7",
+          "component": "com.example.composefixture/.StateActivity",
+          "state": "PAUSED",
+          "have_state": "false"
+        },
+        "record_after_kill": {
+          "id": "7d8ed7",
+          "component": "com.example.composefixture/.StateActivity",
+          "state": "PAUSED",
+          "have_state": "false"
+        }
+      },
+      "stopped": {
+        "polls": [
+          {
+            "state": "PAUSED",
+            "have_state": "false",
+            "oom_score_adj": "200"
+          },
+          {
+            "state": "PAUSED",
+            "have_state": "false",
+            "oom_score_adj": "200"
+          },
+          {
+            "state": "STOPPED",
+            "have_state": "true",
+            "oom_score_adj": "700"
+          }
+        ],
+        "pidof_when_stopped": {
+          "exit": 0,
+          "stdout": "9953",
+          "stderr": ""
+        }
+      },
+      "background_kill": {
+        "pid_before": "9953",
+        "pidof_after": [
+          {
+            "exit": 1,
+            "stdout": "",
+            "stderr": ""
+          }
+        ],
+        "system_server_said": "Killing 9953:com.example.composefixture/u0a210 (adj 700): kill background"
+      },
+      "task_intent": "act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] flg=0x10000000 cmp=com.example.composefixture/.DefaultActivity",
+      "return": {
+        "intent": "adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n com.example.composefixture/.DefaultActivity",
+        "focused_record_before": "7d8ed7",
+        "records_before": [
+          "7d8ed7",
+          "801f7c2"
+        ],
+        "focused_record_after": "7d8ed7",
+        "focused_component_after": "com.example.composefixture/.StateActivity",
+        "pid_before": "9953",
+        "pid_after": "10199"
+      },
+      "screen_before": {
+        "state_remember_field": "remembered",
+        "state_saveable_field": "saved",
+        "state_remember_checkbox": "true"
+      },
+      "screen_after": {
+        "state_remember_field": "",
+        "state_saveable_field": "saved",
+        "state_remember_checkbox": "false"
+      },
+      "recorded_at": "2026-12-14T01:36:42Z",
+      "recorded_on": "macOS-27.0.1-arm64-arm-64bit"
+    },
+    {
+      "name": "lifecycle_am_kill_foreground",
+      "file": "lifecycle_am_kill_foreground.txt",
+      "command": "recorded in lifecycle_am_kill_backgrounded's run: adb shell am kill com.example.composefixture, the state screen in front",
+      "description": "What `am kill <package>` prints, on which stream, and its exit status, while the package's activity is in front. The manifest carries the pid before and four `pidof` answers after, half a second apart.",
+      "catches": [],
+      "bytes": 0,
+      "exit_status": 0,
+      "stream": "empty",
+      "stdout_bytes": 0,
+      "stderr_bytes": 0,
+      "pid_before": "9953",
+      "pidof_after": [
+        {
+          "exit": 0,
+          "stdout": "9953",
+          "stderr": ""
+        },
+        {
+          "exit": 0,
+          "stdout": "9953",
+          "stderr": ""
+        },
+        {
+          "exit": 0,
+          "stdout": "9953",
+          "stderr": ""
+        },
+        {
+          "exit": 0,
+          "stdout": "9953",
+          "stderr": ""
+        }
+      ],
+      "recorded_at": "2026-12-14T01:36:42Z",
+      "recorded_on": "macOS-27.0.1-arm64-arm-64bit"
+    },
+    {
+      "name": "lifecycle_am_kill_paused",
+      "file": "lifecycle_am_kill_paused.txt",
+      "command": "recorded in lifecycle_am_kill_backgrounded's run: adb shell am kill com.example.composefixture sent after HOME, the focus lines and an activities dump, before lifecycle_activities_paused",
+      "description": "What `am kill <package>` prints, on which stream, and its exit status, when it is sent after HOME while the activity is only paused. The manifest carries the state screen's record as the activities dump before the kill had it and as lifecycle_activities_paused, read after, has it (PAUSED in both), and `pidof`'s answer once the activity had stopped.",
+      "catches": [],
+      "bytes": 0,
+      "exit_status": 0,
+      "stream": "empty",
+      "stdout_bytes": 0,
+      "stderr_bytes": 0,
+      "order": "HOME; the focus lines; an activities dump (record_before_kill); am kill; the activities dump that is lifecycle_activities_paused (record_after_kill)",
+      "attempt": 1,
+      "record_before_kill": {
+        "id": "7d8ed7",
+        "component": "com.example.composefixture/.StateActivity",
+        "state": "PAUSED",
+        "have_state": "false"
+      },
+      "record_after_kill": {
+        "id": "7d8ed7",
+        "component": "com.example.composefixture/.StateActivity",
+        "state": "PAUSED",
+        "have_state": "false"
+      },
+      "pidof_when_stopped": {
+        "exit": 0,
+        "stdout": "9953",
+        "stderr": ""
+      },
+      "recorded_at": "2026-12-14T01:36:42Z",
+      "recorded_on": "macOS-27.0.1-arm64-arm-64bit"
+    },
+    {
+      "name": "lifecycle_am_start_state_screen",
+      "file": "lifecycle_am_start_state_screen.txt",
+      "command": "recorded in lifecycle_am_kill_backgrounded's run: adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n com.example.composefixture/.DefaultActivity --ez open_state true, the app force-stopped",
+      "description": "What `am start -W` reports for the launcher activity when that activity opens another one from onCreate: the `Activity:` line names the activity that came up, the state screen, not the one the intent named.",
+      "catches": [],
+      "bytes": 273,
+      "exit_status": 0,
+      "stream": "stdout",
+      "stdout_bytes": 273,
+      "stderr_bytes": 0,
+      "recorded_at": "2026-12-14T01:36:42Z",
+      "recorded_on": "macOS-27.0.1-arm64-arm-64bit"
+    },
+    {
+      "name": "lifecycle_focus_after_home",
+      "file": "lifecycle_focus_after_home.txt",
+      "command": "recorded in lifecycle_am_kill_backgrounded's run: the focus lines read right after adb shell input keyevent KEYCODE_HOME, before lifecycle_am_kill_paused and lifecycle_activities_paused",
+      "description": "The focus lines right after HOME. They were read before the dump in lifecycle_activities_paused, which still says the state screen is PAUSED: what the focus lines name at a moment the activity has not stopped.",
+      "catches": [],
+      "bytes": 238,
+      "exit_status": 0,
+      "stream": "stdout",
+      "order": "HOME; the focus lines; an activities dump (record_before_kill); am kill; the activities dump that is lifecycle_activities_paused (record_after_kill)",
+      "attempt": 1,
+      "record_before_kill": {
+        "id": "7d8ed7",
+        "component": "com.example.composefixture/.StateActivity",
+        "state": "PAUSED",
+        "have_state": "false"
+      },
+      "record_after_kill": {
+        "id": "7d8ed7",
+        "component": "com.example.composefixture/.StateActivity",
+        "state": "PAUSED",
+        "have_state": "false"
+      },
+      "recorded_at": "2026-12-14T01:36:42Z",
+      "recorded_on": "macOS-27.0.1-arm64-arm-64bit"
+    },
+    {
+      "name": "lifecycle_focus_after_launcher_intent_to_other_task",
+      "file": "lifecycle_focus_after_launcher_intent_to_other_task.txt",
+      "command": "recorded in lifecycle_recents_task_without_category's run: the focus lines after lifecycle_return_launcher_intent_to_other_task",
+      "description": "The focus lines after the launcher's intent was sent to the task started without the category: the launcher activity, in a new record.",
+      "catches": [],
+      "bytes": 193,
+      "exit_status": 0,
+      "stream": "stdout",
+      "intent": "adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n com.example.composefixture/.DefaultActivity",
+      "focused_record_before": "9174d02",
+      "records_before": [
+        "9174d02",
+        "42147f8"
+      ],
+      "focused_record_after": "b68a41",
+      "focused_component_after": "com.example.composefixture/.DefaultActivity",
+      "pid_before": "11864",
+      "pid_after": "11946",
+      "records_after": [
+        {
+          "id": "b68a41",
+          "component": "com.example.composefixture/.DefaultActivity",
+          "state": "RESUMED",
+          "have_state": "false"
+        },
+        {
+          "id": "9174d02",
+          "component": "com.example.composefixture/.StateActivity",
+          "state": "DESTROYED",
+          "have_state": "true"
+        },
+        {
+          "id": "42147f8",
+          "component": "com.example.composefixture/.DefaultActivity",
+          "state": "DESTROYED",
+          "have_state": "true"
+        }
+      ],
+      "recorded_at": "2026-12-14T01:45:48Z",
+      "recorded_on": "macOS-27.0.1-arm64-arm-64bit"
+    },
+    {
+      "name": "lifecycle_focus_after_launcher_return",
+      "file": "lifecycle_focus_after_launcher_return.txt",
+      "command": "recorded in lifecycle_am_kill_backgrounded's run: the focus lines after lifecycle_return_launcher_intent",
+      "description": "The focus lines after the return by the launcher's intent.",
+      "catches": [],
+      "bytes": 189,
+      "exit_status": 0,
+      "stream": "stdout",
+      "intent": "adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n com.example.composefixture/.DefaultActivity",
+      "focused_record_before": "7d8ed7",
+      "records_before": [
+        "7d8ed7",
+        "801f7c2"
+      ],
+      "focused_record_after": "7d8ed7",
+      "focused_component_after": "com.example.composefixture/.StateActivity",
+      "pid_before": "9953",
+      "pid_after": "10199",
+      "recorded_at": "2026-12-14T01:36:42Z",
+      "recorded_on": "macOS-27.0.1-arm64-arm-64bit"
+    },
+    {
+      "name": "lifecycle_focus_after_recents_return",
+      "file": "lifecycle_focus_after_recents_return.txt",
+      "command": "recorded in lifecycle_recents_screen's run: the focus lines after the card's snapshot was tapped (adb shell input tap)",
+      "description": "The focus lines after the return by the Recents card. The manifest carries the focused record and the pid before the kill and after this return.",
+      "catches": [],
+      "bytes": 108,
+      "exit_status": 0,
+      "stream": "stdout",
+      "route": "the Recents card",
+      "focused_record_before": "cf888e5",
+      "records_before": [
+        "cf888e5",
+        "e1ebc3f"
+      ],
+      "focused_record_after": "cf888e5",
+      "focused_component_after": "com.example.composefixture/.StateActivity",
+      "pid_before": "10357",
+      "pid_after": "10609",
+      "recorded_at": "2026-12-14T01:36:42Z",
+      "recorded_on": "macOS-27.0.1-arm64-arm-64bit"
+    },
+    {
+      "name": "lifecycle_focus_after_return_same_intent",
+      "file": "lifecycle_focus_after_return_same_intent.txt",
+      "command": "recorded in lifecycle_recents_task_without_category's run: the focus lines after lifecycle_return_same_intent_without_category",
+      "description": "The focus lines after the return by the task's own intent.",
+      "catches": [],
+      "bytes": 190,
+      "exit_status": 0,
+      "stream": "stdout",
+      "intent": "adb shell am start -W -n com.example.composefixture/.DefaultActivity -a android.intent.action.MAIN",
+      "focused_record_before": "9174d02",
+      "records_before": [
+        "9174d02",
+        "42147f8"
+      ],
+      "focused_record_after": "9174d02",
+      "focused_component_after": "com.example.composefixture/.StateActivity",
+      "pid_before": "11642",
+      "pid_after": "11864",
+      "recorded_at": "2026-12-14T01:45:48Z",
+      "recorded_on": "macOS-27.0.1-arm64-arm-64bit"
+    },
+    {
+      "name": "lifecycle_focus_after_return_without_category",
+      "file": "lifecycle_focus_after_return_without_category.txt",
+      "command": "recorded in lifecycle_return_without_category's run: the focus lines after that am start",
+      "description": "The focus lines after the return without the category: the launcher activity, in a record that did not exist before the kill.",
+      "catches": [],
+      "bytes": 194,
+      "exit_status": 0,
+      "stream": "stdout",
+      "intent": "adb shell am start -W -n com.example.composefixture/.DefaultActivity -a android.intent.action.MAIN",
+      "focused_record_before": "e40a11c",
+      "records_before": [
+        "e40a11c",
+        "9890db5"
+      ],
+      "focused_record_after": "a999ac1",
+      "focused_component_after": "com.example.composefixture/.DefaultActivity",
+      "pid_before": "10761",
+      "pid_after": "10987",
+      "recorded_at": "2026-12-14T01:36:42Z",
+      "recorded_on": "macOS-27.0.1-arm64-arm-64bit"
+    },
+    {
+      "name": "lifecycle_focus_before",
+      "file": "lifecycle_focus_before.txt",
+      "command": "recorded in lifecycle_am_kill_backgrounded's run: the focus lines with the state screen in front, typed into",
+      "description": "The focus lines before HOME: the state screen's activity record, whose id the focus lines after each return are held against.",
+      "catches": [],
+      "bytes": 189,
+      "exit_status": 0,
+      "stream": "stdout",
+      "focused_record": "7d8ed7",
+      "recorded_at": "2026-12-14T01:36:42Z",
+      "recorded_on": "macOS-27.0.1-arm64-arm-64bit"
+    },
+    {
+      "name": "lifecycle_pidof_gone",
+      "file": "lifecycle_pidof_gone.txt",
+      "command": "recorded in lifecycle_am_kill_backgrounded's run: adb shell pidof com.example.composefixture, asked every 0.2 s after the kill: the first that found no process",
+      "description": "What `pidof <package>` answers once `am kill` has removed the process: both streams and the exit status, which is what tells a process that is gone from a call that failed.",
+      "catches": [],
+      "bytes": 0,
+      "exit_status": 1,
+      "stream": "empty",
+      "stdout_bytes": 0,
+      "stderr_bytes": 0,
+      "pid_before": "9953",
+      "pidof_after": [
+        {
+          "exit": 1,
+          "stdout": "",
+          "stderr": ""
+        }
+      ],
+      "system_server_said": "Killing 9953:com.example.composefixture/u0a210 (adj 700): kill background",
+      "recorded_at": "2026-12-14T01:36:42Z",
+      "recorded_on": "macOS-27.0.1-arm64-arm-64bit"
+    },
+    {
+      "name": "lifecycle_recents_launcher_task",
+      "file": "lifecycle_recents_launcher_task.txt",
+      "command": "recorded in lifecycle_am_kill_backgrounded's run: adb shell dumpsys activity recents, after the kill",
+      "description": "The recent tasks after the kill. The fixture app's task is still there with both its activity records, and its `intent=` line is the intent the task was started with: the launcher's, category included.",
+      "catches": [],
+      "bytes": 4299,
+      "exit_status": 0,
+      "stream": "stdout",
+      "task_intent": "act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] flg=0x10000000 cmp=com.example.composefixture/.DefaultActivity",
+      "recorded_at": "2026-12-14T01:36:42Z",
+      "recorded_on": "macOS-27.0.1-arm64-arm-64bit"
+    },
+    {
+      "name": "lifecycle_recents_screen",
+      "file": "lifecycle_recents_screen.xml",
+      "command": "adb install app-debug.apk (neither fixture package installed); adb shell am force-stop com.example.composefixture; adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n com.example.composefixture/.DefaultActivity --ez open_state true; both fields tapped and typed into and the checkbox tapped (adb shell input tap, input text); adb shell am kill com.example.composefixture with the app in front; adb shell input keyevent KEYCODE_HOME; adb shell dumpsys activity -p com.example.composefixture activities every 0.2 s until the state screen's record says STOPPED; adb shell am kill com.example.composefixture; adb shell pidof com.example.composefixture until it finds no process; adb shell input keyevent KEYCODE_APP_SWITCH; adb exec-out uiautomator dump /dev/tty every second until two in a row hold the same number of task cards: this is the second",
+      "description": "The Recents screen after the fixture app's process was killed, with its task's card. A card is found by structure, a clickable node holding a snapshot, and the manifest says which resource id and content description the tapped card had, how many cards were on screen, and what each dump on the way held (recents_polls).",
+      "catches": [],
+      "bytes": 5889,
+      "exit_status": 0,
+      "stream": "stdout",
+      "start_intent": "adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n com.example.composefixture/.DefaultActivity --ez open_state true",
+      "foreground_kill": {
+        "pid_before": "10357",
+        "pidof_after": [
+          {
+            "exit": 0,
+            "stdout": "10357",
+            "stderr": ""
+          },
+          {
+            "exit": 0,
+            "stdout": "10357",
+            "stderr": ""
+          },
+          {
+            "exit": 0,
+            "stdout": "10357",
+            "stderr": ""
+          },
+          {
+            "exit": 0,
+            "stdout": "10357",
+            "stderr": ""
+          }
+        ]
+      },
+      "stopped": {
+        "polls": [
+          {
+            "state": "PAUSED",
+            "have_state": "false",
+            "oom_score_adj": "200"
+          },
+          {
+            "state": "PAUSED",
+            "have_state": "false",
+            "oom_score_adj": "200"
+          },
+          {
+            "state": "PAUSED",
+            "have_state": "false",
+            "oom_score_adj": "700"
+          },
+          {
+            "state": "STOPPED",
+            "have_state": "true",
+            "oom_score_adj": "700"
+          }
+        ],
+        "pidof_when_stopped": {
+          "exit": 0,
+          "stdout": "10357",
+          "stderr": ""
+        }
+      },
+      "background_kill": {
+        "pid_before": "10357",
+        "pidof_after": [
+          {
+            "exit": 1,
+            "stdout": "",
+            "stderr": ""
+          }
+        ],
+        "system_server_said": "Killing 10357:com.example.composefixture/u0a211 (adj 700): kill background"
+      },
+      "task_intent": "act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] flg=0x10000000 cmp=com.example.composefixture/.DefaultActivity",
+      "recents_polls": [
+        {
+          "nodes": 15,
+          "cards": 1,
+          "texts": [
+            "Screenshot",
+            "Select"
+          ]
+        },
+        {
+          "nodes": 15,
+          "cards": 1,
+          "texts": [
+            "Screenshot",
+            "Select"
+          ]
+        }
+      ],
+      "card": {
+        "cards_on_screen": 1,
+        "tapped": "input tap 540 1209",
+        "card_resource_id": "com.google.android.apps.nexuslauncher:id/task",
+        "card_content_desc": "ComposeFixture",
+        "card_bounds": "[173,218][907,2033]"
+      },
+      "return": {
+        "route": "the Recents card",
+        "focused_record_before": "cf888e5",
+        "records_before": [
+          "cf888e5",
+          "e1ebc3f"
+        ],
+        "focused_record_after": "cf888e5",
+        "focused_component_after": "com.example.composefixture/.StateActivity",
+        "pid_before": "10357",
+        "pid_after": "10609"
+      },
+      "screen_before": {
+        "state_remember_field": "remembered",
+        "state_saveable_field": "saved",
+        "state_remember_checkbox": "true"
+      },
+      "screen_after": {
+        "state_remember_field": "",
+        "state_saveable_field": "saved",
+        "state_remember_checkbox": "false"
+      },
+      "recorded_at": "2026-12-14T01:36:42Z",
+      "recorded_on": "macOS-27.0.1-arm64-arm-64bit"
+    },
+    {
+      "name": "lifecycle_recents_task_without_category",
+      "file": "lifecycle_recents_task_without_category.txt",
+      "command": "adb install app-debug.apk (neither fixture package installed); adb shell am force-stop com.example.composefixture; adb shell am start -W -n com.example.composefixture/.DefaultActivity -a android.intent.action.MAIN --ez open_state true; both fields tapped and typed into and the checkbox tapped (adb shell input tap, input text); adb shell am kill com.example.composefixture with the app in front; adb shell input keyevent KEYCODE_HOME; adb shell dumpsys activity -p com.example.composefixture activities every 0.2 s until the state screen's record says STOPPED; adb shell am kill com.example.composefixture; adb shell pidof com.example.composefixture until it finds no process; adb shell dumpsys activity recents",
+      "description": "The recent tasks after the kill, for a task started the way app_launcher.py --launch starts one: its `intent=` line has the action and the component and no category. The manifest carries the run's evidence, the two returns included.",
+      "catches": [],
+      "bytes": 4222,
+      "exit_status": 0,
+      "stream": "stdout",
+      "start_intent": "adb shell am start -W -n com.example.composefixture/.DefaultActivity -a android.intent.action.MAIN --ez open_state true",
+      "foreground_kill": {
+        "pid_before": "11642",
+        "pidof_after": [
+          {
+            "exit": 0,
+            "stdout": "11642",
+            "stderr": ""
+          },
+          {
+            "exit": 0,
+            "stdout": "11642",
+            "stderr": ""
+          },
+          {
+            "exit": 0,
+            "stdout": "11642",
+            "stderr": ""
+          },
+          {
+            "exit": 0,
+            "stdout": "11642",
+            "stderr": ""
+          }
+        ]
+      },
+      "stopped": {
+        "polls": [
+          {
+            "state": "PAUSED",
+            "have_state": "false",
+            "oom_score_adj": "200"
+          },
+          {
+            "state": "PAUSED",
+            "have_state": "false",
+            "oom_score_adj": "200"
+          },
+          {
+            "state": "STOPPED",
+            "have_state": "true",
+            "oom_score_adj": "700"
+          }
+        ],
+        "pidof_when_stopped": {
+          "exit": 0,
+          "stdout": "11642",
+          "stderr": ""
+        }
+      },
+      "background_kill": {
+        "pid_before": "11642",
+        "pidof_after": [
+          {
+            "exit": 1,
+            "stdout": "",
+            "stderr": ""
+          }
+        ],
+        "system_server_said": "Killing 11642:com.example.composefixture/u0a214 (adj 700): kill background"
+      },
+      "task_intent": "act=android.intent.action.MAIN flg=0x10000000 cmp=com.example.composefixture/.DefaultActivity",
+      "return_same_intent": {
+        "intent": "adb shell am start -W -n com.example.composefixture/.DefaultActivity -a android.intent.action.MAIN",
+        "focused_record_before": "9174d02",
+        "records_before": [
+          "9174d02",
+          "42147f8"
+        ],
+        "focused_record_after": "9174d02",
+        "focused_component_after": "com.example.composefixture/.StateActivity",
+        "pid_before": "11642",
+        "pid_after": "11864"
+      },
+      "stopped_again": {
+        "polls": [
+          {
+            "state": "PAUSED",
+            "have_state": "false",
+            "oom_score_adj": "200"
+          },
+          {
+            "state": "PAUSED",
+            "have_state": "false",
+            "oom_score_adj": "200"
+          },
+          {
+            "state": "PAUSED",
+            "have_state": "false",
+            "oom_score_adj": "200"
+          },
+          {
+            "state": "STOPPED",
+            "have_state": "true",
+            "oom_score_adj": "700"
+          }
+        ],
+        "pidof_when_stopped": {
+          "exit": 0,
+          "stdout": "11864",
+          "stderr": ""
+        }
+      },
+      "background_kill_again": {
+        "pid_before": "11864",
+        "pidof_after": [
+          {
+            "exit": 1,
+            "stdout": "",
+            "stderr": ""
+          }
+        ],
+        "system_server_said": "Killing 11864:com.example.composefixture/u0a214 (adj 700): kill background"
+      },
+      "return_launcher_intent": {
+        "intent": "adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n com.example.composefixture/.DefaultActivity",
+        "focused_record_before": "9174d02",
+        "records_before": [
+          "9174d02",
+          "42147f8"
+        ],
+        "focused_record_after": "b68a41",
+        "focused_component_after": "com.example.composefixture/.DefaultActivity",
+        "pid_before": "11864",
+        "pid_after": "11946",
+        "records_after": [
+          {
+            "id": "b68a41",
+            "component": "com.example.composefixture/.DefaultActivity",
+            "state": "RESUMED",
+            "have_state": "false"
+          },
+          {
+            "id": "9174d02",
+            "component": "com.example.composefixture/.StateActivity",
+            "state": "DESTROYED",
+            "have_state": "true"
+          },
+          {
+            "id": "42147f8",
+            "component": "com.example.composefixture/.DefaultActivity",
+            "state": "DESTROYED",
+            "have_state": "true"
+          }
+        ]
+      },
+      "recorded_at": "2026-12-14T01:45:48Z",
+      "recorded_on": "macOS-27.0.1-arm64-arm-64bit"
+    },
+    {
+      "name": "lifecycle_return_launcher_intent",
+      "file": "lifecycle_return_launcher_intent.txt",
+      "command": "recorded in lifecycle_am_kill_backgrounded's run: adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n com.example.composefixture/.DefaultActivity, after the kill",
+      "description": "What `am start -W` reports when the launcher's intent is sent to a task that was started with it and whose process has been killed: its text, its stream and its exit status. The manifest carries the focused record and the pid before the kill and after this return.",
+      "catches": [],
+      "bytes": 338,
+      "exit_status": 0,
+      "stream": "stdout",
+      "stdout_bytes": 338,
+      "stderr_bytes": 0,
+      "intent": "adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n com.example.composefixture/.DefaultActivity",
+      "focused_record_before": "7d8ed7",
+      "records_before": [
+        "7d8ed7",
+        "801f7c2"
+      ],
+      "focused_record_after": "7d8ed7",
+      "focused_component_after": "com.example.composefixture/.StateActivity",
+      "pid_before": "9953",
+      "pid_after": "10199",
+      "recorded_at": "2026-12-14T01:36:42Z",
+      "recorded_on": "macOS-27.0.1-arm64-arm-64bit"
+    },
+    {
+      "name": "lifecycle_return_launcher_intent_to_other_task",
+      "file": "lifecycle_return_launcher_intent_to_other_task.txt",
+      "command": "recorded in lifecycle_recents_task_without_category's run: after that return: adb shell input keyevent KEYCODE_HOME; the wait for STOPPED; adb shell am kill com.example.composefixture; pidof until no process; adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n com.example.composefixture/.DefaultActivity",
+      "description": "What `am start -W` reports when the launcher's intent is sent to a task that was started without the launcher category and whose process has been killed. The manifest carries the ids of the package's activity records before the kill, and the records after this return.",
+      "catches": [],
+      "bytes": 262,
+      "exit_status": 0,
+      "stream": "stdout",
+      "stdout_bytes": 262,
+      "stderr_bytes": 0,
+      "intent": "adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n com.example.composefixture/.DefaultActivity",
+      "focused_record_before": "9174d02",
+      "records_before": [
+        "9174d02",
+        "42147f8"
+      ],
+      "focused_record_after": "b68a41",
+      "focused_component_after": "com.example.composefixture/.DefaultActivity",
+      "pid_before": "11864",
+      "pid_after": "11946",
+      "records_after": [
+        {
+          "id": "b68a41",
+          "component": "com.example.composefixture/.DefaultActivity",
+          "state": "RESUMED",
+          "have_state": "false"
+        },
+        {
+          "id": "9174d02",
+          "component": "com.example.composefixture/.StateActivity",
+          "state": "DESTROYED",
+          "have_state": "true"
+        },
+        {
+          "id": "42147f8",
+          "component": "com.example.composefixture/.DefaultActivity",
+          "state": "DESTROYED",
+          "have_state": "true"
+        }
+      ],
+      "recorded_at": "2026-12-14T01:45:48Z",
+      "recorded_on": "macOS-27.0.1-arm64-arm-64bit"
+    },
+    {
+      "name": "lifecycle_return_same_intent_without_category",
+      "file": "lifecycle_return_same_intent_without_category.txt",
+      "command": "recorded in lifecycle_recents_task_without_category's run: adb shell am start -W -n com.example.composefixture/.DefaultActivity -a android.intent.action.MAIN, after the kill",
+      "description": "What `am start -W` reports when a task started without the launcher category is returned to, after its process was killed, with that same intent.",
+      "catches": [],
+      "bytes": 299,
+      "exit_status": 0,
+      "stream": "stdout",
+      "stdout_bytes": 299,
+      "stderr_bytes": 0,
+      "intent": "adb shell am start -W -n com.example.composefixture/.DefaultActivity -a android.intent.action.MAIN",
+      "focused_record_before": "9174d02",
+      "records_before": [
+        "9174d02",
+        "42147f8"
+      ],
+      "focused_record_after": "9174d02",
+      "focused_component_after": "com.example.composefixture/.StateActivity",
+      "pid_before": "11642",
+      "pid_after": "11864",
+      "recorded_at": "2026-12-14T01:45:48Z",
+      "recorded_on": "macOS-27.0.1-arm64-arm-64bit"
+    },
+    {
+      "name": "lifecycle_return_without_category",
+      "file": "lifecycle_return_without_category.txt",
+      "command": "adb install app-debug.apk (neither fixture package installed); adb shell am force-stop com.example.composefixture; adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n com.example.composefixture/.DefaultActivity --ez open_state true; both fields tapped and typed into and the checkbox tapped (adb shell input tap, input text); adb shell am kill com.example.composefixture with the app in front; adb shell input keyevent KEYCODE_HOME; adb shell dumpsys activity -p com.example.composefixture activities every 0.2 s until the state screen's record says STOPPED; adb shell am kill com.example.composefixture; adb shell pidof com.example.composefixture until it finds no process; adb shell am start -W -n com.example.composefixture/.DefaultActivity -a android.intent.action.MAIN: this is that am start",
+      "description": "What `am start -W` reports when a task started with the launcher's intent is returned to, after its process was killed, with the intent app_launcher.py --launch sends: the same action and component without the launcher category. The manifest carries the focused record before the kill and after, and the package's activity records after.",
+      "catches": [],
+      "bytes": 223,
+      "exit_status": 0,
+      "stream": "stdout",
+      "stdout_bytes": 223,
+      "stderr_bytes": 0,
+      "start_intent": "adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n com.example.composefixture/.DefaultActivity --ez open_state true",
+      "foreground_kill": {
+        "pid_before": "10761",
+        "pidof_after": [
+          {
+            "exit": 0,
+            "stdout": "10761",
+            "stderr": ""
+          },
+          {
+            "exit": 0,
+            "stdout": "10761",
+            "stderr": ""
+          },
+          {
+            "exit": 0,
+            "stdout": "10761",
+            "stderr": ""
+          },
+          {
+            "exit": 0,
+            "stdout": "10761",
+            "stderr": ""
+          }
+        ]
+      },
+      "stopped": {
+        "polls": [
+          {
+            "state": "PAUSED",
+            "have_state": "false",
+            "oom_score_adj": "200"
+          },
+          {
+            "state": "PAUSED",
+            "have_state": "false",
+            "oom_score_adj": "200"
+          },
+          {
+            "state": "PAUSED",
+            "have_state": "false",
+            "oom_score_adj": "200"
+          },
+          {
+            "state": "STOPPED",
+            "have_state": "true",
+            "oom_score_adj": "700"
+          }
+        ],
+        "pidof_when_stopped": {
+          "exit": 0,
+          "stdout": "10761",
+          "stderr": ""
+        }
+      },
+      "background_kill": {
+        "pid_before": "10761",
+        "pidof_after": [
+          {
+            "exit": 1,
+            "stdout": "",
+            "stderr": ""
+          }
+        ],
+        "system_server_said": "Killing 10761:com.example.composefixture/u0a212 (adj 700): kill background"
+      },
+      "task_intent": "act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] flg=0x10000000 cmp=com.example.composefixture/.DefaultActivity",
+      "return": {
+        "intent": "adb shell am start -W -n com.example.composefixture/.DefaultActivity -a android.intent.action.MAIN",
+        "focused_record_before": "e40a11c",
+        "records_before": [
+          "e40a11c",
+          "9890db5"
+        ],
+        "focused_record_after": "a999ac1",
+        "focused_component_after": "com.example.composefixture/.DefaultActivity",
+        "pid_before": "10761",
+        "pid_after": "10987"
+      },
+      "records_after": [
+        {
+          "id": "a999ac1",
+          "component": "com.example.composefixture/.DefaultActivity",
+          "state": "RESUMED",
+          "have_state": "false"
+        },
+        {
+          "id": "e40a11c",
+          "component": "com.example.composefixture/.StateActivity",
+          "state": "DESTROYED",
+          "have_state": "true"
+        },
+        {
+          "id": "9890db5",
+          "component": "com.example.composefixture/.DefaultActivity",
+          "state": "DESTROYED",
+          "have_state": "true"
+        }
+      ],
+      "recorded_at": "2026-12-14T01:36:42Z",
+      "recorded_on": "macOS-27.0.1-arm64-arm-64bit"
+    },
+    {
+      "name": "lifecycle_state_screen_after_launcher_return",
+      "file": "lifecycle_state_screen_after_launcher_return.xml",
+      "command": "recorded in lifecycle_am_kill_backgrounded's run: adb exec-out uiautomator dump /dev/tty, after lifecycle_return_launcher_intent",
+      "description": "The state screen after the process was killed and the task returned to by the launcher's intent, in a new process: what each of the three controls holds now, beside lifecycle_state_screen_before.",
+      "catches": [],
+      "bytes": 5260,
+      "exit_status": 0,
+      "stream": "stdout",
+      "intent": "adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n com.example.composefixture/.DefaultActivity",
+      "focused_record_before": "7d8ed7",
+      "records_before": [
+        "7d8ed7",
+        "801f7c2"
+      ],
+      "focused_record_after": "7d8ed7",
+      "focused_component_after": "com.example.composefixture/.StateActivity",
+      "pid_before": "9953",
+      "pid_after": "10199",
+      "recorded_at": "2026-12-14T01:36:42Z",
+      "recorded_on": "macOS-27.0.1-arm64-arm-64bit"
+    },
+    {
+      "name": "lifecycle_state_screen_after_recents_return",
+      "file": "lifecycle_state_screen_after_recents_return.xml",
+      "command": "recorded in lifecycle_recents_screen's run: adb exec-out uiautomator dump /dev/tty, after the card was tapped",
+      "description": "The state screen after the process was killed and the task returned to by its Recents card, in a new process.",
+      "catches": [],
+      "bytes": 5260,
+      "exit_status": 0,
+      "stream": "stdout",
+      "route": "the Recents card",
+      "focused_record_before": "cf888e5",
+      "records_before": [
+        "cf888e5",
+        "e1ebc3f"
+      ],
+      "focused_record_after": "cf888e5",
+      "focused_component_after": "com.example.composefixture/.StateActivity",
+      "pid_before": "10357",
+      "pid_after": "10609",
+      "recorded_at": "2026-12-14T01:36:42Z",
+      "recorded_on": "macOS-27.0.1-arm64-arm-64bit"
+    },
+    {
+      "name": "lifecycle_state_screen_before",
+      "file": "lifecycle_state_screen_before.xml",
+      "command": "recorded in lifecycle_am_kill_backgrounded's run: adb exec-out uiautomator dump /dev/tty, both fields typed into and the checkbox ticked",
+      "description": "The state screen before the process is killed: the field held by `remember` reads 'remembered', the one held by `rememberSaveable` reads 'saved', and the checkbox held by `remember` is checked. Each control has a resource id.",
+      "catches": [],
+      "bytes": 5268,
+      "exit_status": 0,
+      "stream": "stdout",
+      "recorded_at": "2026-12-14T01:36:42Z",
+      "recorded_on": "macOS-27.0.1-arm64-arm-64bit"
+    },
+    {
       "name": "logcat_anr_broadcast",
       "file": "logcat_anr_broadcast.txt",
       "command": "adb shell logcat -d -v threadtime | grep -A 3 'ActivityManager: ANR in '",
