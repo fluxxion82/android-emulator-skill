@@ -80,11 +80,22 @@ Usage
 
 Requires a booted device or emulator. Re-run after an Android version bump and
 commit the diff: a fixture that changes shape is exactly the signal you want.
+
+The install and launch fixtures (``adb_install_*``, ``am_start_w_*``,
+``launch_*``, ``pidof_after_crash_on_launch``) first build the compose
+scaffold's APKs in a temporary copy, so they need ``gradle`` on PATH,
+ANDROID_HOME and a JDK 17 (JAVA_HOME). They install and uninstall
+``com.example.composefixture`` and ``com.example.composefixture.other`` and
+leave the scaffold's debug APK installed::
+
+    ANDROID_HOME=~/Library/Android/sdk JAVA_HOME=$(/usr/libexec/java_home -v 17) \
+        python tests/record_fixtures.py --serial emulator-5554 --only adb_install_fresh
 """
 
 from __future__ import annotations
 
 import argparse
+import atexit
 import json
 import os
 import platform
@@ -98,7 +109,8 @@ import tempfile
 import threading
 import time
 import xml.etree.ElementTree as ET
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -311,8 +323,13 @@ def _run_host_adb(args: list[str], timeout: int = DEFAULT_TIMEOUT) -> Capture:
     return Capture(result.stdout, result.stderr, result.returncode)
 
 
-def _run(args: list[str], serial: str, timeout: int = DEFAULT_TIMEOUT) -> Capture:
+def _run(
+    args: list[str], serial: str, timeout: int = DEFAULT_TIMEOUT, *, cwd: Path | None = None
+) -> Capture:
     """Run one adb command and return both streams plus its exit status.
+
+    ``cwd`` is the host directory adb runs in: ``adb install <name>`` with a
+    bare name echoes that name, not a host path.
 
     Raises:
         CaptureError: on timeout, or when the device reports a dump timeout.
@@ -323,7 +340,9 @@ def _run(args: list[str], serial: str, timeout: int = DEFAULT_TIMEOUT) -> Captur
     """
     cmd = _adb_argv(serial, args)
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+        result = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=timeout, check=False, cwd=cwd
+        )
     except subprocess.TimeoutExpired as exc:
         raise CaptureError(f"timed out after {timeout}s") from exc
 
@@ -521,6 +540,7 @@ def _run_host(
     *,
     stdin: str | None = None,
     env: dict[str, str] | None = None,
+    allow_empty: bool = False,
 ) -> Capture:
     """Run a command on the HOST and return its output.
 
@@ -535,6 +555,8 @@ def _run_host(
     child inherits the recorder's stdin, and a prompt would wait on a terminal.
     ``env`` is for the same lifecycle: it points ANDROID_AVD_HOME at a private
     directory so avdmanager cannot reach the user's own AVDs.
+    ``allow_empty`` is for a tool that says nothing when it succeeds
+    (`apksigner sign`); its exit status is the caller's to check.
 
     Raises:
         ValueError: ``argv`` is an adb command that could address a device.
@@ -558,7 +580,7 @@ def _run_host(
         raise CaptureError(f"timed out after {timeout}s") from exc
 
     capture = Capture(result.stdout, result.stderr, result.returncode)
-    if not capture.text.strip():
+    if not capture.text.strip() and not allow_empty:
         raise CaptureError(f"{' '.join(argv)} produced no output")
     return capture
 
@@ -4423,6 +4445,724 @@ def _echo_capture(
         return result
 
     return capture
+
+
+# --- build_and_test --run: install, launch, crash (v0.11.0) -----------------
+#
+# What `--run` will install and launch, and what the log holds when the app it
+# launched survives, crashes, or shares the window with a crash that is not its
+# own. Recorded before any parser exists (v0.11.0's plan, PR 2), so the parser
+# is written against these and not against an imagined `adb install` or
+# `am start -W`.
+
+COMPOSE_SCAFFOLD = Path(__file__).resolve().parent / "fixtures" / "scaffold" / "compose"
+
+# The scaffold APKs the install and launch fixtures use, under the name each is
+# installed by. `adb install` runs in their directory with the bare name, so
+# what adb echoes back is that name and never a host path.
+SCAFFOLD_APK = "app-debug.apk"
+TEST_ONLY_APK = "app-debug-test-only.apk"
+VERSION_2_APK = "app-debug-version-2.apk"
+OTHER_SIGNER_APK = "app-debug-other-signer.apk"
+OTHER_APP_APK = "app-other-debug.apk"
+# Another application whose package name starts with the fixture app's: the
+# same code under another applicationId, so its processes run under a uid of
+# their own and its records name a package a prefix match would take for ours.
+OTHER_PACKAGE = f"{COMPOSE_PACKAGE}.other"
+
+_APK_DESCRIPTIONS = {
+    SCAFFOLD_APK: "the compose scaffold's debug APK (versionCode 1, signed with the debug key)",
+    TEST_ONLY_APK: (
+        "the same debug APK built with -Pandroid.injected.testOnly=true, which puts "
+        "android:testOnly in its manifest"
+    ),
+    VERSION_2_APK: "the same debug APK built with versionCode 2",
+    OTHER_SIGNER_APK: (
+        f"{SCAFFOLD_APK} re-signed by apksigner with a key made for the run, so its signer "
+        "differs from the installed one's"
+    ),
+    OTHER_APP_APK: f"the same debug APK built with applicationId {OTHER_PACKAGE}",
+}
+
+# A Gradle build of the scaffold compiles Compose: minutes on a cold cache.
+_APK_BUILD_TIMEOUT = 900
+_INSTALL_TIMEOUT = 120
+_VERSION_2_APPEND = "\nandroid { defaultConfig { versionCode 2 } }\n"
+_OTHER_APP_APPEND = f"\nandroid {{ defaultConfig {{ applicationId '{OTHER_PACKAGE}' }} }}\n"
+
+
+def _build_tool(name: str) -> str:
+    """Absolute path to a tool from the newest installed build-tools."""
+    home = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
+    if not home:
+        raise CaptureError("set ANDROID_HOME: the scaffold APKs are built and checked with the SDK")
+    versions = sorted(
+        (path for path in (Path(home) / "build-tools").glob("*") if (path / name).exists()),
+        key=lambda path: tuple(int(part) for part in re.findall(r"\d+", path.name)),
+    )
+    if not versions:
+        raise CaptureError(f"no build-tools under {home} has {name}")
+    return str(versions[-1] / name)
+
+
+def _host_tool_stdout(argv: list[str]) -> str:
+    """A build tool's stdout; a non-zero exit is a CaptureError, not partial output."""
+    result = _run_host(argv, 120)
+    if result.returncode != 0:
+        raise CaptureError(
+            f"{Path(argv[0]).name} {argv[1]} exited {result.returncode} on "
+            f"{Path(argv[-1]).name}: {result.stderr.strip()[:300]!r}"
+        )
+    return result.stdout
+
+
+# The attribute's line in `aapt2 dump xmltree`, as aapt2 prints it for the
+# test-only APK: `A: http://schemas.android.com/apk/res/android:testOnly(0x01010272)=true`.
+_TEST_ONLY_RE = re.compile(r"android:testOnly\(0x[0-9a-f]+\)=(\S+)")
+
+
+class _ScaffoldApks:
+    """The scaffold APKs, built once per recorder run, the first time one is asked for.
+
+    Each is built from a temporary copy of tests/fixtures/scaffold/compose --
+    the checked-in scaffold is never edited -- and checked with aapt2 and
+    apksigner before any fixture installs it: an APK that is not what its name
+    says would make an install recording evidence of something else.
+    """
+
+    def __init__(self) -> None:
+        self._directory: Path | None = None
+        self._error: CaptureError | None = None
+
+    def directory(self) -> Path:
+        if self._error is not None:
+            raise self._error
+        if self._directory is None:
+            try:
+                self._directory = self._build()
+            except CaptureError as exc:
+                self._error = exc
+                raise
+        return self._directory
+
+    def _build(self) -> Path:
+        work = Path(tempfile.mkdtemp(prefix="aes_scaffold_apks_"))
+        # The copy, its build and the run's signing key go when the recorder exits.
+        atexit.register(shutil.rmtree, work, ignore_errors=True)
+        copy = work / "compose"
+        shutil.copytree(
+            COMPOSE_SCAFFOLD, copy, ignore=shutil.ignore_patterns(".gradle", "build", ".kotlin")
+        )
+        out = work / "apks"
+        out.mkdir()
+        script = copy / "app" / "build.gradle"
+        original = script.read_text(encoding="utf-8")
+        built = copy / "app" / "build" / "outputs" / "apk" / "debug" / "app-debug.apk"
+        for name, append, properties in (
+            (SCAFFOLD_APK, "", ()),
+            (TEST_ONLY_APK, "", ("-Pandroid.injected.testOnly=true",)),
+            (VERSION_2_APK, _VERSION_2_APPEND, ()),
+            (OTHER_APP_APK, _OTHER_APP_APPEND, ()),
+        ):
+            script.write_text(original + append, encoding="utf-8")
+            result = _run_host(
+                ["gradle", "--console=plain", "-p", str(copy), *properties, ":app:assembleDebug"],
+                _APK_BUILD_TIMEOUT,
+            )
+            if result.returncode != 0 or not built.is_file():
+                raise CaptureError(
+                    f"building {name} failed (exit {result.returncode}): "
+                    f"{(result.stdout + result.stderr)[-600:]!r}"
+                )
+            shutil.copyfile(built, out / name)
+        self._sign_with_another_key(work, out)
+        self._check(out)
+        return out
+
+    @staticmethod
+    def _sign_with_another_key(work: Path, out: Path) -> None:
+        """``OTHER_SIGNER_APK``: the scaffold APK re-signed with a key made here."""
+        keystore = work / "other-signer.jks"
+        secret = os.urandom(12).hex()
+        _run_host(
+            [
+                "keytool",
+                "-genkeypair",
+                "-keystore",
+                str(keystore),
+                "-storepass",
+                secret,
+                "-keypass",
+                secret,
+                "-alias",
+                "other",
+                "-dname",
+                "CN=android-emulator-skill fixture",
+                "-keyalg",
+                "RSA",
+                "-keysize",
+                "2048",
+                "-validity",
+                "2",
+            ],
+            120,
+        )
+        if not keystore.is_file():
+            raise CaptureError("keytool made no keystore")
+        signed = _run_host(
+            [
+                _build_tool("apksigner"),
+                "sign",
+                "--ks",
+                str(keystore),
+                "--ks-pass",
+                f"pass:{secret}",
+                "--key-pass",
+                f"pass:{secret}",
+                "--out",
+                str(out / OTHER_SIGNER_APK),
+                str(out / SCAFFOLD_APK),
+            ],
+            120,
+            allow_empty=True,
+        )
+        if signed.returncode != 0 or not (out / OTHER_SIGNER_APK).is_file():
+            raise CaptureError(f"could not re-sign {SCAFFOLD_APK} with another key")
+
+    @staticmethod
+    def _check(out: Path) -> None:
+        """Each APK is what its name says, read back from the APK itself."""
+        aapt2 = _build_tool("aapt2")
+        badging = {
+            name: _host_tool_stdout([aapt2, "dump", "badging", str(out / name)])
+            for name in _APK_DESCRIPTIONS
+        }
+        expected = {
+            SCAFFOLD_APK: (COMPOSE_PACKAGE, "1"),
+            TEST_ONLY_APK: (COMPOSE_PACKAGE, "1"),
+            VERSION_2_APK: (COMPOSE_PACKAGE, "2"),
+            OTHER_SIGNER_APK: (COMPOSE_PACKAGE, "1"),
+            OTHER_APP_APK: (OTHER_PACKAGE, "1"),
+        }
+        for name, (package, version) in expected.items():
+            if f"package: name='{package}' versionCode='{version}'" not in badging[name]:
+                raise CaptureError(f"{name} is not {package} versionCode {version}")
+        manifests = {
+            name: _host_tool_stdout(
+                [aapt2, "dump", "xmltree", "--file", "AndroidManifest.xml", str(out / name)]
+            )
+            for name in (SCAFFOLD_APK, TEST_ONLY_APK)
+        }
+        test_only = {name: _TEST_ONLY_RE.findall(text) for name, text in manifests.items()}
+        if "true" in test_only[SCAFFOLD_APK] or test_only[TEST_ONLY_APK] != ["true"]:
+            raise CaptureError(f"only {TEST_ONLY_APK} may be android:testOnly=true: {test_only}")
+        signers = {
+            name: _host_tool_stdout(
+                [_build_tool("apksigner"), "verify", "--print-certs", str(out / name)]
+            )
+            for name in (SCAFFOLD_APK, OTHER_SIGNER_APK)
+        }
+        digests = {
+            name: re.findall(r"certificate SHA-256 digest: ([0-9a-f]+)", text)
+            for name, text in signers.items()
+        }
+        if not all(digests.values()) or digests[SCAFFOLD_APK] == digests[OTHER_SIGNER_APK]:
+            raise CaptureError(f"{OTHER_SIGNER_APK} is not signed by another key: {digests}")
+
+
+_SCAFFOLD_APKS = _ScaffoldApks()
+
+
+def _installed(serial: str, package: str) -> bool:
+    """Whether ``package`` itself is installed: the listing filters by substring."""
+    listing = _run(["shell", "cmd", "package", "list", "packages", package], serial, timeout=15)
+    if listing.returncode != 0:
+        raise CaptureError(f"cmd package list packages {package} exited {listing.returncode}")
+    return f"package:{package}" in _strip_cr(listing.stdout).splitlines()
+
+
+def _uninstall_fixture_apps(serial: str) -> None:
+    """Remove both fixture packages, and check that they are gone.
+
+    adb's own answer is not read: uninstalling a package that is not installed
+    fails too (exit 1, `Failure [DELETE_FAILED_INTERNAL_ERROR]` on API 33 and
+    35), so the listing afterwards is what says whether this worked.
+    """
+    packages = (COMPOSE_PACKAGE, OTHER_PACKAGE)
+    for package in packages:
+        _run(["uninstall", package], serial, timeout=_INSTALL_TIMEOUT)
+    left = [package for package in packages if _installed(serial, package)]
+    if left:
+        raise CaptureError(f"still installed after adb uninstall: {left}")
+
+
+def _install_or_fail(serial: str, apks: Path, *argv: str) -> None:
+    """``adb install <argv>`` in the APK directory; anything but Success is a CaptureError."""
+    result = _run(["install", *argv], serial, timeout=_INSTALL_TIMEOUT, cwd=apks)
+    if result.returncode != 0 or "Success" not in result.stdout:
+        raise CaptureError(
+            f"adb install {' '.join(argv)} exited {result.returncode}: "
+            f"{(result.stdout + result.stderr).strip()[:300]!r}"
+        )
+
+
+def _restore_scaffold(serial: str, apks: Path) -> str | None:
+    """Leave the device as the other fixtures expect it: the scaffold APK installed, nothing else.
+
+    Returns why it could not, or None.
+    """
+    try:
+        _uninstall_fixture_apps(serial)
+        _install_or_fail(serial, apks, SCAFFOLD_APK)
+    except CaptureError as exc:
+        return f"could not put {SCAFFOLD_APK} back: {exc}"
+    return None
+
+
+@contextmanager
+def _scaffold_restored_after(serial: str, apks: Path) -> Iterator[None]:
+    """Put the scaffold back after the block, whether or not the block raised.
+
+    A failed restoration is reported either way: alone when the block
+    succeeded, beside the block's own error when it raised one, and on stderr
+    when the run was interrupted (Ctrl-C), which then carries on as before.
+    """
+    try:
+        yield
+    except BaseException as exc:
+        problem = _restore_scaffold(serial, apks)
+        if problem is not None:
+            if not isinstance(exc, Exception):
+                print(f"interrupted; {problem}", file=sys.stderr)
+                raise
+            raise CaptureError(f"{exc}; then {problem}") from exc
+        raise
+    problem = _restore_scaffold(serial, apks)
+    if problem is not None:
+        raise CaptureError(problem)
+
+
+def _scaffold_installed(serial: str) -> Path:
+    """The scaffold APK installed and the other fixture package not, before a launch.
+
+    Each launch capture establishes this itself, so one recorded alone with
+    ``--only`` launches the APK this run built, not whatever was installed.
+    """
+    apks = _SCAFFOLD_APKS.directory()
+    problem = _restore_scaffold(serial, apks)
+    if problem is not None:
+        raise CaptureError(problem)
+    return apks
+
+
+def _install_case(
+    name: str, argv: tuple[str, ...], installed: str | None, *, succeeds: bool
+) -> Callable[[Path, str, dict], Capture]:
+    """``adb install <argv>`` onto a device holding ``installed`` (or neither fixture package).
+
+    A failing install prints on both streams; its stderr is written by the twin
+    ``<name>_stderr``, from this one run. Whatever happens, the device is left
+    with the scaffold APK installed and nothing else.
+    """
+
+    def capture(_scratch: Path, serial: str, extra: dict) -> Capture:
+        apks = _SCAFFOLD_APKS.directory()
+        with _scaffold_restored_after(serial, apks):
+            _uninstall_fixture_apps(serial)
+            if installed is not None:
+                _install_or_fail(serial, apks, "-t", installed)
+            result = _run(["install", *argv], serial, timeout=_INSTALL_TIMEOUT, cwd=apks)
+        if (result.returncode == 0) != succeeds or (succeeds and "Success" not in result.stdout):
+            raise CaptureError(
+                f"expected the install to {'succeed' if succeeds else 'fail'}; exit "
+                f"{result.returncode}, stdout {result.stdout[:200]!r}, stderr {result.stderr[:300]!r}"
+            )
+        apk = argv[-1]
+        extra["apk"] = f"{apk}: {_APK_DESCRIPTIONS[apk]}"
+        extra["installed_before"] = (
+            f"{installed}: {_APK_DESCRIPTIONS[installed]}"
+            if installed is not None
+            else f"neither {COMPOSE_PACKAGE} nor {OTHER_PACKAGE}: both were uninstalled first"
+        )
+        if not succeeds:
+            if not result.stderr.strip():
+                raise CaptureError("the failed install printed nothing on stderr")
+            _TEXT_TWINS[f"{name}_stderr"] = (
+                Capture(result.stderr, "", result.returncode),
+                {"first_half": name, "exit_status": result.returncode, "stream": "stderr"},
+            )
+        return result
+
+    return capture
+
+
+# The mark the recorder logs where a `--run` window would open: right before
+# the launch, after anything that belongs before the window.
+_RUN_WINDOW_MARK = "run-window"
+_LOG_RUN_MARK = ["shell", "log", "-t", _WINDOW_TAG, _RUN_WINDOW_MARK]
+_CRASH_ON_LAUNCH = f"{COMPOSE_PACKAGE}/.CrashOnLaunchActivity"
+_DEFAULT_ACTIVITY = f"{COMPOSE_PACKAGE}/.DefaultActivity"
+_OTHER_CRASH_ON_LAUNCH = f"{OTHER_PACKAGE}/{COMPOSE_PACKAGE}.CrashOnLaunchActivity"
+_START_PROC_RE = re.compile(r"Start proc (\d+):([^/\s]+)/")
+
+
+def _am_start(serial: str, component: str, *, wait: bool = True) -> Capture:
+    """``am start [-W] -n <component>``."""
+    return _run(
+        ["shell", "am", "start", *(["-W"] if wait else []), "-n", component], serial, timeout=60
+    )
+
+
+def _shown(command: str, capture: Capture) -> dict:
+    """A command's result as manifest provenance."""
+    return {
+        "command": command,
+        "exit_status": capture.returncode,
+        "stdout": _strip_cr(capture.stdout),
+        "stderr": _strip_cr(capture.stderr),
+    }
+
+
+def _device_wall_time(serial: str) -> str:
+    """The device's clock, as provenance only: no reading depends on it."""
+    answer = _run(["shell", "date", "+%s.%N"], serial, timeout=15).text.strip()
+    if not re.fullmatch(r"\d+\.\d+", answer):
+        raise CaptureError(f"`date +%s.%N` answered {answer!r}")
+    return answer
+
+
+def _pidof(serial: str, package: str) -> Capture:
+    return _run(["shell", "pidof", package], serial, timeout=15)
+
+
+def _fatal_pids(records: bytes) -> list[int]:
+    """The writers of the ``FATAL EXCEPTION`` records, in order."""
+    found = []
+    for pid, raw in _split_records(records):
+        tag, message = _tag_and_message(raw)
+        if tag == "AndroidRuntime" and message.startswith("FATAL EXCEPTION"):
+            found.append(pid)
+    return found
+
+
+def _fatal_pids_after_mark(records: bytes) -> list[str]:
+    """The writers of the ``FATAL EXCEPTION`` records after the run-window mark, in order."""
+    mark = _mark_index(records)
+    found = []
+    for index, (pid, raw) in enumerate(_split_records(records)):
+        tag, message = _tag_and_message(raw)
+        if index > mark and tag == "AndroidRuntime" and message.startswith("FATAL EXCEPTION"):
+            found.append(str(pid))
+    return found
+
+
+def _launches_after_mark(records: bytes, server: str, activity: str) -> list[tuple[str, bool]]:
+    """Each fixture-app process system_server started after the mark, and whether it then crashed.
+
+    In start order. A crash counts for a pid only when its FATAL EXCEPTION
+    comes after that pid's `Start proc`. Each start must name ``activity``
+    (`... for next-top-activity {<package>/<package>.<activity>}`); a start
+    for any other component is a CaptureError.
+    """
+    component = f"{{{COMPOSE_PACKAGE}/{COMPOSE_PACKAGE}.{activity}}}"
+    mark = _mark_index(records)
+    order: list[str] = []
+    crashed: set[str] = set()
+    for index, (pid, raw) in enumerate(_split_records(records)):
+        if index <= mark:
+            continue
+        tag, message = _tag_and_message(raw)
+        match = _START_PROC_RE.match(message) if tag == "ActivityManager" else None
+        if match and str(pid) == server and match.group(2) == COMPOSE_PACKAGE:
+            if not message.rstrip().endswith(component):
+                raise CaptureError(f"started for another component than {component}: {message!r}")
+            order.append(match.group(1))
+        elif tag == "AndroidRuntime" and message.startswith("FATAL EXCEPTION"):
+            if str(pid) in order:
+                crashed.add(str(pid))
+    return [(pid, pid in crashed) for pid in order]
+
+
+def _mark_index(records: bytes) -> int:
+    """The position of the one run-window mark among the kept records."""
+    marks = [
+        index
+        for index, (_pid, raw) in enumerate(_split_records(records))
+        if _tag_and_message(raw) == (_WINDOW_TAG, _RUN_WINDOW_MARK)
+    ]
+    if len(marks) != 1:
+        raise CaptureError(
+            f"expected one {_RUN_WINDOW_MARK} mark in the window, found {len(marks)}"
+        )
+    return marks[0]
+
+
+def _run_window(
+    serial: str, extra: dict, packages: tuple[str, ...], alive: tuple[str, ...] = ()
+) -> bytes:
+    """The window as logd's records, kept to what is the fixture packages' or the mark.
+
+    Read whole (``logcat -d -B``, the default buffers: main, system, crash) and
+    filtered on the host a record at a time, as logcat_app_restart_records is:
+    a record from a pid system_server started for one of ``packages`` (or one
+    of ``alive``), or naming one of them, or the mark. The oracles a test holds
+    attribution against are read from the device in the same run and go into
+    the manifest: system_server's pid, each package's uid, the pids
+    system_server's own `Start proc` records named for each package.
+    """
+    server = _run(["shell", "pidof", "system_server"], serial, timeout=15).text.strip()
+    if not server.isdigit():
+        raise CaptureError(f"pidof system_server named no single pid: {server!r}")
+    records = _run_bytes(["logcat", "-d", "-B"], serial, timeout=60)
+    started: dict[str, list[str]] = {package: [] for package in packages}
+    for pid, raw in _split_records(records):
+        tag, message = _tag_and_message(raw)
+        match = _START_PROC_RE.match(message) if tag == "ActivityManager" else None
+        if match and str(pid) == server and match.group(2) in started:
+            started[match.group(2)].append(match.group(1))
+    pids = sorted({*alive, *(pid for found in started.values() for pid in found)})
+    kept = _keep_records(records, pids, [*packages, _WINDOW_TAG])
+    listings = {
+        package: _run(
+            ["shell", "cmd", "package", "list", "packages", "-U", package], serial, timeout=15
+        )
+        for package in packages
+    }
+    for package, listing in listings.items():
+        if f"package:{package} uid:" not in listing.text:
+            raise CaptureError(f"no uid listing for {package}: {listing.text.strip()!r}")
+    extra["system_server_pid"] = server
+    extra["started_pids"] = started
+    extra["package_uid_listings"] = {
+        package: _shown(f"adb shell cmd package list packages -U {package}", listing)
+        for package, listing in listings.items()
+    }
+    extra["window_mark"] = f"{_WINDOW_TAG}: {_RUN_WINDOW_MARK}"
+    extra.update(_device_zone(serial))
+    return kept
+
+
+def _fresh_window_start(serial: str) -> None:
+    """A disposable emulator's log emptied and the fixture app stopped, before a window."""
+    _run(["shell", "am", "force-stop", COMPOSE_PACKAGE], serial)
+    _run(["logcat", "-c"], serial)
+
+
+def _launch_fresh_install(_scratch: Path, serial: str, extra: dict) -> Capture:
+    """`am start -W` right after a fresh install; its window is launch_fresh_install_records."""
+    apks = _SCAFFOLD_APKS.directory()
+    _uninstall_fixture_apps(serial)
+    _install_or_fail(serial, apks, SCAFFOLD_APK)
+    _fresh_window_start(serial)
+    _run(_LOG_RUN_MARK, serial)
+    extra["device_wall_time_at_launch"] = _device_wall_time(serial)
+    launched = _am_start(serial, _DEFAULT_ACTIVITY)
+    time.sleep(3)
+    alive = _pidof(serial, COMPOSE_PACKAGE)
+    if alive.returncode != 0 or not alive.text.strip().isdigit():
+        raise CaptureError(f"{COMPOSE_PACKAGE} is not running after the launch: {alive.text!r}")
+    extra["pidof_after"] = _shown(f"adb shell pidof {COMPOSE_PACKAGE}", alive)
+    records = _run_window(serial, extra, (COMPOSE_PACKAGE,), (alive.text.strip(),))
+    if _fatal_pids(records):
+        raise CaptureError("the clean launch crashed")
+    _stash_twin("launch_fresh_install_records", records, dict(extra))
+    return launched
+
+
+def _launch_crash_on_launch(_scratch: Path, serial: str, extra: dict) -> Capture:
+    """`am start -W` of the activity that throws; its window is launch_crash_on_launch_records."""
+    _scaffold_installed(serial)
+    _fresh_window_start(serial)
+    _run(_LOG_RUN_MARK, serial)
+    extra["device_wall_time_at_launch"] = _device_wall_time(serial)
+    launched = _am_start(serial, _CRASH_ON_LAUNCH)
+    time.sleep(3)
+    extra["pidof_after"] = _shown(
+        f"adb shell pidof {COMPOSE_PACKAGE}", _pidof(serial, COMPOSE_PACKAGE)
+    )
+    records = _run_window(serial, extra, (COMPOSE_PACKAGE,))
+    started = extra["started_pids"][COMPOSE_PACKAGE]
+    launches = _launches_after_mark(records, extra["system_server_pid"], "CrashOnLaunchActivity")
+    if launches != [(pid, True) for pid in started] or len(started) != 1:
+        raise CaptureError(f"expected one crash of the one started process: {launches}")
+    if _fatal_pids_after_mark(records) != started:
+        raise CaptureError(f"expected no other crash: {_fatal_pids_after_mark(records)}")
+    _stash_twin("launch_crash_on_launch_records", records, dict(extra))
+    return launched
+
+
+def _crash_pids(serial: str) -> set[str]:
+    """The pids the crash buffer names for the fixture app's own FATAL EXCEPTIONs.
+
+    Each is the `Process: <package>, PID: <pid>` line under one; the comma
+    keeps the other fixture package's crashes out.
+    """
+    crash = _run(["logcat", "-b", "crash", "-d"], serial).stdout
+    return set(re.findall(rf"Process: {re.escape(COMPOSE_PACKAGE)}, PID: (\d+)", crash))
+
+
+def _launch_crash_before_pidof(_scratch: Path, serial: str, extra: dict) -> Capture:
+    """`pidof` asked once a launch's process has crashed and gone; the window is the twin's.
+
+    Polled, not slept: on the API 33 emulator a cold launch still had its
+    process 3 s after `am start` returned, and on API 35 a crashed process
+    showed a crash dialog and was there 15 s later. Every 0.5 s the crash
+    buffer is read and then `pidof` asked, and each answer goes into the
+    manifest as ``poll_answers``. The recording is the first `pidof` that finds
+    no process (exit 1, both streams empty) after the crash buffer names a pid
+    it did not name before the launch; that pid must be the one system_server
+    started.
+    """
+    _scaffold_installed(serial)
+    _fresh_window_start(serial)
+    before = _crash_pids(serial)
+    _run(_LOG_RUN_MARK, serial)
+    extra["device_wall_time_at_launch"] = _device_wall_time(serial)
+    launched = _am_start(serial, _CRASH_ON_LAUNCH, wait=False)
+    extra["am_start"] = _shown(f"adb shell am start -n {_CRASH_ON_LAUNCH}", launched)
+    if launched.returncode != 0 or "Error" in launched.text:
+        raise CaptureError(f"am start -n {_CRASH_ON_LAUNCH}: {launched.text.strip()!r}")
+    deadline = time.monotonic() + 30
+    polls: list[dict] = []
+    while True:
+        crashed = sorted(_crash_pids(serial) - before)
+        answer = _pidof(serial, COMPOSE_PACKAGE)
+        polls.append(
+            {
+                "crashed_pids": crashed,
+                "pidof_exit": answer.returncode,
+                "pidof_stdout": answer.stdout.strip(),
+            }
+        )
+        if crashed and answer.returncode == 1 and not answer.stdout and not answer.stderr:
+            break
+        if time.monotonic() > deadline:
+            raise CaptureError(f"30 s after the launch, the last poll: {polls[-1]}")
+        time.sleep(0.5)
+    extra["poll_answers"] = polls
+    records = _run_window(serial, extra, (COMPOSE_PACKAGE,))
+    started = extra["started_pids"][COMPOSE_PACKAGE]
+    launches = _launches_after_mark(records, extra["system_server_pid"], "CrashOnLaunchActivity")
+    fatal = _fatal_pids_after_mark(records)
+    if len(started) != 1 or launches != [(started[0], True)] or not crashed == started == fatal:
+        raise CaptureError(
+            f"expected the one process started after the mark to be the one that crashed: "
+            f"started {started}, after the mark {launches}, crash buffer {crashed}, "
+            f"FATAL after the mark from {fatal}"
+        )
+    _stash_twin("launch_crash_before_pidof_records", records, dict(extra))
+    return answer
+
+
+def _launch_crash_loop(serial: str, extra: dict) -> bytes:
+    """Three launches of the activity that throws, in one window, the app force-stopped after each.
+
+    The force-stop is what makes three processes: a crash seconds after the
+    last can bring up the crash dialog, which keeps the crashed process alive.
+    Measured on the API 33 emulator with no force-stop, the second crash showed
+    it and the third `am start -W` answered `Status: timeout` with no new
+    process; on API 35 the second crash showed it even after a force-stop, and
+    the next force-stop killed it. Whether a crash here shows the dialog is
+    therefore not part of what the recording settles.
+    """
+    _scaffold_installed(serial)
+    _fresh_window_start(serial)
+    _run(_LOG_RUN_MARK, serial)
+    extra["device_wall_time_at_launch"] = _device_wall_time(serial)
+    starts = []
+    for _ in range(3):
+        starts.append(
+            _shown(
+                f"adb shell am start -W -n {_CRASH_ON_LAUNCH}", _am_start(serial, _CRASH_ON_LAUNCH)
+            )
+        )
+        time.sleep(2)
+        _run(["shell", "am", "force-stop", COMPOSE_PACKAGE], serial)
+    extra["am_start"] = starts
+    extra["between_launches"] = f"adb shell am force-stop {COMPOSE_PACKAGE}"
+    records = _run_window(serial, extra, (COMPOSE_PACKAGE,))
+    started = extra["started_pids"][COMPOSE_PACKAGE]
+    launches = _launches_after_mark(records, extra["system_server_pid"], "CrashOnLaunchActivity")
+    if (
+        len(set(started)) != 3
+        or launches != [(pid, True) for pid in started]
+        or _fatal_pids_after_mark(records) != started
+    ):
+        raise CaptureError(f"expected three processes, each crashing once: {launches}")
+    return records
+
+
+def _launch_after_same_app_crash(serial: str, extra: dict) -> bytes:
+    """The app crashes, then the window opens and the app is launched cleanly."""
+    _scaffold_installed(serial)
+    _fresh_window_start(serial)
+    extra["before_window"] = _shown(
+        f"adb shell am start -W -n {_CRASH_ON_LAUNCH}", _am_start(serial, _CRASH_ON_LAUNCH)
+    )
+    time.sleep(3)
+    _run(_LOG_RUN_MARK, serial)
+    extra["device_wall_time_at_launch"] = _device_wall_time(serial)
+    extra["am_start"] = _shown(
+        f"adb shell am start -W -n {_DEFAULT_ACTIVITY}", _am_start(serial, _DEFAULT_ACTIVITY)
+    )
+    time.sleep(3)
+    alive = _pidof(serial, COMPOSE_PACKAGE)
+    if alive.returncode != 0 or not alive.text.strip().isdigit():
+        raise CaptureError(f"{COMPOSE_PACKAGE} is not running after the launch: {alive.text!r}")
+    extra["pidof_after"] = _shown(f"adb shell pidof {COMPOSE_PACKAGE}", alive)
+    records = _run_window(serial, extra, (COMPOSE_PACKAGE,), (alive.text.strip(),))
+    mark = _mark_index(records)
+    fatal = [
+        index
+        for index, (pid, raw) in enumerate(_split_records(records))
+        if _tag_and_message(raw)[0] == "AndroidRuntime"
+        and _tag_and_message(raw)[1].startswith("FATAL EXCEPTION")
+    ]
+    if len(fatal) != 1 or fatal[0] > mark:
+        raise CaptureError(f"expected one crash, before the mark at {mark}: {fatal}")
+    return records
+
+
+def _launch_with_other_app_crash(serial: str, extra: dict) -> bytes:
+    """The fixture app launched cleanly; inside its window another package crashes.
+
+    The other package is installed for this capture only: afterwards the device
+    holds the scaffold APK alone, as every other fixture expects.
+    """
+    apks = _scaffold_installed(serial)
+    with _scaffold_restored_after(serial, apks):
+        _install_or_fail(serial, apks, OTHER_APP_APK)
+        _run(["shell", "am", "force-stop", OTHER_PACKAGE], serial)
+        _fresh_window_start(serial)
+        _run(_LOG_RUN_MARK, serial)
+        extra["device_wall_time_at_launch"] = _device_wall_time(serial)
+        extra["am_start"] = _shown(
+            f"adb shell am start -W -n {_DEFAULT_ACTIVITY}", _am_start(serial, _DEFAULT_ACTIVITY)
+        )
+        time.sleep(2)
+        extra["other_app_start"] = _shown(
+            f"adb shell am start -W -n {_OTHER_CRASH_ON_LAUNCH}",
+            _am_start(serial, _OTHER_CRASH_ON_LAUNCH),
+        )
+        time.sleep(3)
+        alive = _pidof(serial, COMPOSE_PACKAGE)
+        if alive.returncode != 0 or not alive.text.strip().isdigit():
+            raise CaptureError(f"{COMPOSE_PACKAGE} is not running: {alive.text!r}")
+        extra["pidof_after"] = _shown(f"adb shell pidof {COMPOSE_PACKAGE}", alive)
+        records = _run_window(
+            serial, extra, (COMPOSE_PACKAGE, OTHER_PACKAGE), (alive.text.strip(),)
+        )
+    mark = _mark_index(records)
+    other = extra["started_pids"][OTHER_PACKAGE]
+    fatal = [
+        (index, str(pid))
+        for index, (pid, raw) in enumerate(_split_records(records))
+        if _tag_and_message(raw)[0] == "AndroidRuntime"
+        and _tag_and_message(raw)[1].startswith("FATAL EXCEPTION")
+    ]
+    if len(fatal) != 1 or fatal[0][0] < mark or fatal[0][1] not in other:
+        raise CaptureError(f"expected one crash, the other app's, after the mark: {fatal}")
+    return records
 
 
 FIXTURES: list[Fixture] = [
@@ -8626,6 +9366,265 @@ FIXTURES: list[Fixture] = [
             ),
         )
     ],
+    # --- build_and_test --run: install, launch, crash (v0.11.0) -------------
+    *[
+        Fixture(
+            name=name,
+            emulator_only=True,
+            args=["install", *argv],
+            command=f"adb install {' '.join(argv)}, in the directory holding the scaffold APKs",
+            description=description,
+            capture_with=_install_case(name, argv, installed, succeeds=succeeds),
+            record_both_streams=True,
+            timeout=_INSTALL_TIMEOUT,
+        )
+        for name, argv, installed, succeeds, description in (
+            (
+                "adb_install_fresh",
+                (SCAFFOLD_APK,),
+                None,
+                True,
+                "Installing the scaffold APK where neither fixture package is installed: what "
+                "a first install prints, on which stream, and its exit status.",
+            ),
+            (
+                "adb_install_replace",
+                ("-r", SCAFFOLD_APK),
+                SCAFFOLD_APK,
+                True,
+                "Installing the scaffold APK with -r over the same APK: the replacement "
+                "`--run` makes on every run after the first.",
+            ),
+            (
+                "adb_install_test_only_without_t",
+                (TEST_ONLY_APK,),
+                None,
+                False,
+                "Installing an APK whose manifest says android:testOnly, without -t: what the "
+                "refusal looks like on stdout (this file), on stderr "
+                "(adb_install_test_only_without_t_stderr) and in the exit status.",
+            ),
+            (
+                "adb_install_test_only_with_t",
+                ("-t", TEST_ONLY_APK),
+                None,
+                True,
+                "The same testOnly APK installed with -t.",
+            ),
+            (
+                "adb_install_other_signer",
+                ("-r", OTHER_SIGNER_APK),
+                SCAFFOLD_APK,
+                False,
+                "Installing with -r an APK of the installed package signed by another key: "
+                "stdout here, stderr in adb_install_other_signer_stderr.",
+            ),
+            (
+                "adb_install_downgrade",
+                ("-r", SCAFFOLD_APK),
+                VERSION_2_APK,
+                False,
+                "Installing with -r versionCode 1 over an installed versionCode 2: stdout "
+                "here, stderr in adb_install_downgrade_stderr.",
+            ),
+        )
+    ],
+    *[
+        Fixture(
+            name=f"{first_half}_stderr",
+            emulator_only=True,
+            args=["install", *argv],
+            command=f"recorded in {first_half}'s run: its stderr",
+            description=f"What {first_half}'s failed install printed on stderr.",
+            capture_with=_text_twin(f"{first_half}_stderr", first_half),
+        )
+        for first_half, argv in (
+            ("adb_install_test_only_without_t", (TEST_ONLY_APK,)),
+            ("adb_install_other_signer", ("-r", OTHER_SIGNER_APK)),
+            ("adb_install_downgrade", ("-r", SCAFFOLD_APK)),
+        )
+    ],
+    Fixture(
+        name="am_start_w_fresh_install",
+        emulator_only=True,
+        args=["shell", "am", "start", "-W", "-n", _DEFAULT_ACTIVITY],
+        command=(
+            f"adb install {SCAFFOLD_APK} (neither fixture package installed); adb logcat -c; "
+            f"adb shell log -t {_WINDOW_TAG} {_RUN_WINDOW_MARK}; "
+            f"adb shell am start -W -n {_DEFAULT_ACTIVITY}"
+        ),
+        description=(
+            "What `am start -W` prints for the first launch after a fresh install, on which "
+            "stream, and its exit status. The window it opened is launch_fresh_install_records, "
+            "from the same run."
+        ),
+        capture_with=_launch_fresh_install,
+        record_both_streams=True,
+        timeout=600,
+        teardown=[["shell", "am", "force-stop", COMPOSE_PACKAGE]],
+    ),
+    Fixture(
+        name="launch_fresh_install_records",
+        emulator_only=True,
+        ext="bin",
+        args=["logcat", "-d", "-B"],
+        command=(
+            "recorded in am_start_w_fresh_install's run, 3 s after the launch: adb logcat -d -B, "
+            "host-filtered to the records of the fixture package's processes, the records naming "
+            "it, and the run-window mark"
+        ),
+        description=(
+            "The window of a clean launch right after a fresh install, as logd's records: the "
+            "mark the recorder logged where `--run` would open its window, system_server's "
+            "lifecycle records for the launched process, and that process's own records. The "
+            "manifest carries the oracles: system_server's pid, the pids its Start proc records "
+            "named, the package's uid listing, the pid alive at the end, and the device's time zone."
+        ),
+        capture_bytes=_twin("launch_fresh_install_records", "am_start_w_fresh_install"),
+    ),
+    Fixture(
+        name="am_start_w_crash_on_launch",
+        emulator_only=True,
+        args=["shell", "am", "start", "-W", "-n", _CRASH_ON_LAUNCH],
+        command=(
+            f"adb install {SCAFFOLD_APK} (neither fixture package installed); "
+            f"adb logcat -c; adb shell log -t {_WINDOW_TAG} {_RUN_WINDOW_MARK}; "
+            f"adb shell am start -W -n {_CRASH_ON_LAUNCH}"
+        ),
+        description=(
+            "What `am start -W` reports when the launched activity throws from onCreate, before "
+            "the wait completes: its text, its stream and its exit status. The crash it caused "
+            "is in launch_crash_on_launch_records, from the same run."
+        ),
+        capture_with=_launch_crash_on_launch,
+        record_both_streams=True,
+        timeout=600,
+        teardown=[["shell", "am", "force-stop", COMPOSE_PACKAGE]],
+    ),
+    Fixture(
+        name="launch_crash_on_launch_records",
+        emulator_only=True,
+        ext="bin",
+        args=["logcat", "-d", "-B"],
+        command=(
+            "recorded in am_start_w_crash_on_launch's run, 3 s after the launch: adb logcat -d "
+            "-B, host-filtered as launch_fresh_install_records is"
+        ),
+        description=(
+            "The window of a launch whose activity throws from onCreate, as logd's records: the "
+            "mark, the started process's lifecycle and its crash record. The manifest carries "
+            "the same oracles as launch_fresh_install_records and what `pidof` answered after."
+        ),
+        capture_bytes=_twin("launch_crash_on_launch_records", "am_start_w_crash_on_launch"),
+    ),
+    Fixture(
+        name="pidof_after_crash_on_launch",
+        emulator_only=True,
+        args=["shell", "pidof", COMPOSE_PACKAGE],
+        command=(
+            f"adb install {SCAFFOLD_APK} (neither fixture package installed); "
+            "adb logcat -c; adb logcat -b crash -d (the crash pids already there); "
+            f"adb shell log -t {_WINDOW_TAG} {_RUN_WINDOW_MARK}; "
+            f"adb shell am start -n {_CRASH_ON_LAUNCH}; then every 0.5 s adb logcat -b crash -d "
+            f"and adb shell pidof {COMPOSE_PACKAGE}, until the crash buffer names a new crash "
+            "of the app and pidof finds no process (exit 1, both streams empty): this is that pidof"
+        ),
+        description=(
+            "`pidof` asked after a launch (without -W) whose process crashed in onCreate, once "
+            "the crash was in the crash buffer and the process was gone: what a reader that "
+            "looks for the app's pid after the fact gets back. The manifest's poll_answers "
+            "keeps, for each poll, the crash pids that were new, pidof's exit status and its "
+            "stdout. "
+            "The crash itself is in launch_crash_before_pidof_records, from the same run."
+        ),
+        capture_with=_launch_crash_before_pidof,
+        record_both_streams=True,
+        timeout=600,
+        teardown=[["shell", "am", "force-stop", COMPOSE_PACKAGE]],
+    ),
+    Fixture(
+        name="launch_crash_before_pidof_records",
+        emulator_only=True,
+        ext="bin",
+        args=["logcat", "-d", "-B"],
+        command=(
+            "recorded in pidof_after_crash_on_launch's run, after the pidof: adb logcat -d -B, "
+            "host-filtered as launch_fresh_install_records is"
+        ),
+        description=(
+            "The window of that launch, as logd's records: the crash `pidof` could no longer "
+            "see, with the lifecycle records that say whose process it was."
+        ),
+        capture_bytes=_twin("launch_crash_before_pidof_records", "pidof_after_crash_on_launch"),
+    ),
+    Fixture(
+        name="launch_crash_loop_records",
+        emulator_only=True,
+        ext="bin",
+        args=["logcat", "-d", "-B"],
+        command=(
+            f"adb install {SCAFFOLD_APK} (neither fixture package installed); "
+            f"adb logcat -c; adb shell log -t {_WINDOW_TAG} {_RUN_WINDOW_MARK}; "
+            f"(adb shell am start -W -n {_CRASH_ON_LAUNCH}; sleep 2; "
+            f"adb shell am force-stop {COMPOSE_PACKAGE}) x3; adb logcat -d -B, "
+            "host-filtered as launch_fresh_install_records is"
+        ),
+        description=(
+            "Three launches of the activity that throws from onCreate, in one window, as logd's "
+            "records: three processes, each with its lifecycle records and its crash. The app "
+            "is force-stopped after each launch, so a crash dialog cannot keep one process "
+            "alive past its turn. The manifest carries the oracles and each `am start -W` result."
+        ),
+        capture_bytes=_launch_crash_loop,
+        timeout=600,
+        teardown=[["shell", "am", "force-stop", COMPOSE_PACKAGE]],
+    ),
+    Fixture(
+        name="launch_same_app_crash_before_window_records",
+        emulator_only=True,
+        ext="bin",
+        args=["logcat", "-d", "-B"],
+        command=(
+            f"adb install {SCAFFOLD_APK} (neither fixture package installed); "
+            f"adb logcat -c; adb shell am start -W -n {_CRASH_ON_LAUNCH}; sleep 3; "
+            f"adb shell log -t {_WINDOW_TAG} {_RUN_WINDOW_MARK}; "
+            f"adb shell am start -W -n {_DEFAULT_ACTIVITY}; sleep 3; adb logcat -d -B, "
+            "host-filtered as launch_fresh_install_records is"
+        ),
+        description=(
+            "The app crashes, then the window opens (the mark) and the app is launched cleanly: "
+            "a crash of the same package that is in the buffer but before the window. As logd's "
+            "records; the manifest carries the oracles, both `am start -W` results and the pid "
+            "alive at the end."
+        ),
+        capture_bytes=_launch_after_same_app_crash,
+        timeout=600,
+        teardown=[["shell", "am", "force-stop", COMPOSE_PACKAGE]],
+    ),
+    Fixture(
+        name="launch_other_app_crash_in_window_records",
+        emulator_only=True,
+        ext="bin",
+        args=["logcat", "-d", "-B"],
+        command=(
+            f"adb install {SCAFFOLD_APK} (neither fixture package installed); "
+            f"adb install {OTHER_APP_APK}; adb logcat -c; "
+            f"adb shell log -t {_WINDOW_TAG} {_RUN_WINDOW_MARK}; "
+            f"adb shell am start -W -n {_DEFAULT_ACTIVITY}; sleep 2; "
+            f"adb shell am start -W -n {_OTHER_CRASH_ON_LAUNCH}; sleep 3; adb logcat -d -B, "
+            "host-filtered to both packages' records and the mark; both packages uninstalled "
+            f"and {SCAFFOLD_APK} installed alone again"
+        ),
+        description=(
+            f"The fixture app launched cleanly, and inside its window another package, "
+            f"{OTHER_PACKAGE} -- whose name starts with the fixture app's and whose processes run "
+            "under a uid of their own -- crashes on launch. As logd's records; the manifest "
+            "carries the oracles for both packages."
+        ),
+        capture_bytes=_launch_with_other_app_crash,
+        timeout=600,
+        teardown=[["shell", "am", "force-stop", COMPOSE_PACKAGE]],
+    ),
 ]
 
 

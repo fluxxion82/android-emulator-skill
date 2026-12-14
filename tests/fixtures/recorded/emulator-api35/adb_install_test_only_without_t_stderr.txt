@@ -1,0 +1,2 @@
+adb: failed to install app-debug-test-only.apk: Failure [INSTALL_FAILED_TEST_ONLY: Failed to install test-only apk. Did you forget to add -t?]
+

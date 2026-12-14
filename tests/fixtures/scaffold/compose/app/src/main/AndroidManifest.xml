@@ -69,6 +69,14 @@
             android:exported="true" />
 
         <!--
+          Throws from onCreate, so the app dies while it is launched. Recorded
+          as `launch_crash_on_launch_*`; see CrashOnLaunchActivity.kt.
+        -->
+        <activity
+            android:name=".CrashOnLaunchActivity"
+            android:exported="true" />
+
+        <!--
           Blocks its own main thread for 40s so ActivityManager reports a real
           ANR. Recorded as `logcat_anr_broadcast`; see AnrReceiver.kt for why a
           hand-typed "ANR in ..." line was not good enough.

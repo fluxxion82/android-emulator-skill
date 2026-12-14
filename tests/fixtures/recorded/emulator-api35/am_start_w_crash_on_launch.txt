@@ -1,0 +1,6 @@
+Starting: Intent { cmp=com.example.composefixture/.CrashOnLaunchActivity }
+Status: ok
+LaunchState: UNKNOWN (0)
+Activity: com.example.composefixture/.CrashOnLaunchActivity
+WaitTime: 1276
+Complete

@@ -72,6 +72,8 @@ CHANGES_THE_DEVICE = (
     ("emu", "avd", "snapshot", "delete"),
     ("cmd", "notification", "post"),
     ("input",),
+    ("install",),
+    ("uninstall",),
     ("mkdir",),
     ("ln",),
     ("rm",),

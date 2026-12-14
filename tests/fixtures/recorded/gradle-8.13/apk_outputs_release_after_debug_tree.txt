@@ -1,0 +1,12 @@
+app/build/outputs/apk/
+app/build/outputs/apk/debug/
+app/build/outputs/apk/debug/app-debug.apk
+app/build/outputs/apk/debug/output-metadata.json
+app/build/outputs/apk/release/
+app/build/outputs/apk/release/app-release-unsigned.apk
+app/build/outputs/apk/release/baselineProfiles/
+app/build/outputs/apk/release/baselineProfiles/0/
+app/build/outputs/apk/release/baselineProfiles/0/app-release-unsigned.dm
+app/build/outputs/apk/release/baselineProfiles/1/
+app/build/outputs/apk/release/baselineProfiles/1/app-release-unsigned.dm
+app/build/outputs/apk/release/output-metadata.json

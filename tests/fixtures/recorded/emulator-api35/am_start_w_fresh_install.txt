@@ -1,0 +1,7 @@
+Starting: Intent { cmp=com.example.composefixture/.DefaultActivity }
+Status: ok
+LaunchState: COLD
+Activity: com.example.composefixture/.DefaultActivity
+TotalTime: 3148
+WaitTime: 3150
+Complete

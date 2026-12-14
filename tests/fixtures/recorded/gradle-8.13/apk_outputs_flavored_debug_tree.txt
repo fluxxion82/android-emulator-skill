@@ -1,0 +1,9 @@
+app/build/outputs/apk/
+app/build/outputs/apk/free/
+app/build/outputs/apk/free/debug/
+app/build/outputs/apk/free/debug/app-free-debug.apk
+app/build/outputs/apk/free/debug/output-metadata.json
+app/build/outputs/apk/pro/
+app/build/outputs/apk/pro/debug/
+app/build/outputs/apk/pro/debug/app-pro-debug.apk
+app/build/outputs/apk/pro/debug/output-metadata.json
