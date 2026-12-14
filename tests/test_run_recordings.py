@@ -21,6 +21,7 @@ the device half in each emulator profile (record_fixtures.py).
 from __future__ import annotations
 
 import json
+import posixpath
 import re
 
 import pytest
@@ -161,6 +162,198 @@ def test_abi_splits_are_several_elements_of_one_file(recorded_gradle):
     assert sorted(
         f"app/build/outputs/apk/debug/{e['outputFile']}" for e in metadata["elements"]
     ) == (apks)
+
+
+# --- Located builds: the log says where the module builds, AGP where the APK is
+
+# The located builds: each one's log, and the snapshot of what it left on disk.
+LOCATED = {
+    fixture.name: fixture.snapshot_fixture
+    for fixture in gradle_recorder.FIXTURES
+    if fixture.snapshot_fixture is not None
+}
+POINTERS = "intermediates/apk_ide_redirect_file"
+ORDINARY = "app/build/outputs/apk/debug"
+
+
+def _left(recorded_gradle, name: str) -> dict[str, str | None]:
+    return json.loads(recorded_gradle(f"{LOCATED[name]}.json"))
+
+
+def _answer(recorded_gradle, name: str) -> list[str]:
+    """The eight lines below ``> Task :app:properties``, as Gradle printed them."""
+    lines = recorded_gradle(name).split("\n")
+    start = lines.index("> Task :app:properties")
+    return lines[start + 1 : start + 9]
+
+
+def _pointed(pointer: str, text: str) -> str:
+    """The path a pointer's two lines name, read against the pointer's own directory."""
+    header, listing = text.splitlines()
+    assert header == "#- File Locator -"
+    assert listing.startswith("listingFile=")
+    return posixpath.normpath(
+        posixpath.join(posixpath.dirname(pointer), listing.removeprefix("listingFile="))
+    )
+
+
+def test_eight_builds_are_recorded_located():
+    assert len(LOCATED) == 8
+    assert all(name.startswith("assemble_") for name in LOCATED)
+
+
+@pytest.mark.parametrize("name", sorted(LOCATED))
+def test_a_build_asked_in_its_own_invocation_says_where_the_module_builds(name, recorded_gradle):
+    """One ``> Task :app:properties``, executed, and under it one block, line for line.
+
+    A blank line, Gradle's banner for the project between two rules, a blank
+    line, the answer, one blank line, and then something else: the next
+    task's header, or the build's closing lines.
+    """
+    log = recorded_gradle(name).splitlines()
+    assert _gradle_entry(name)["command"].endswith(" :app:properties --property buildDir")
+    assert log.count("> Task :app:properties") == 1
+    assert not [line for line in log if line.startswith("> Task :app:properties ")]
+    assert any(line.startswith("BUILD SUCCESSFUL") for line in log)
+
+    blank, rule, project, ruled, spaced, answer, closing, following = _answer(recorded_gradle, name)
+
+    assert blank == spaced == closing == ""
+    assert rule == ruled == "-" * 60
+    assert project == "Project ':app'"
+    assert following
+    moved = name == "assemble_debug_located_moved_build_dir"
+    assert answer == f"buildDir: /scaffold/app/{'out' if moved else 'build'}"
+    assert [line for line in log if line.startswith("buildDir:")] == [answer]
+    # Every file the build left is below the directory it named, bar the APK
+    # an injected location put outside it.
+    below = f"{answer.removeprefix('buildDir: /scaffold/')}/"
+    outside = sorted(path for path in _left(recorded_gradle, name) if not path.startswith(below))
+    assert all(path.startswith("apk-elsewhere/") for path in outside)
+    assert bool(outside) is (name == "assemble_debug_located_apk_location")
+
+
+@pytest.mark.parametrize("name", sorted(LOCATED))
+def test_agp_s_pointer_names_each_variant_s_metadata_wherever_it_is(name, recorded_gradle):
+    """``redirect.txt``: two lines, the second the metadata's path from the pointer's directory.
+
+    One per variant, at ``intermediates/apk_ide_redirect_file/<variant>/<the
+    task that wrote it>/``; the metadata it names is in the snapshot and is
+    that variant's.
+    """
+    left = _left(recorded_gradle, name)
+    pointers = {path: text for path, text in left.items() if path.endswith("/redirect.txt")}
+    assert pointers
+
+    for pointer, text in pointers.items():
+        build_dir, _, below = pointer.partition(f"/{POINTERS}/")
+        variant, task, _file = below.split("/")
+        assert task == f"create{variant[:1].upper()}{variant[1:]}ApkListingFileRedirect"
+        metadata = _pointed(pointer, text)
+        assert posixpath.basename(metadata) == "output-metadata.json"
+        document = json.loads(left[metadata])
+        assert document["variantName"] == variant
+        assert document["version"] == 3
+        for element in document["elements"]:
+            apk = posixpath.join(posixpath.dirname(metadata), element["outputFile"])
+            assert apk in left and left[apk] is None
+        assert build_dir in ("app/build", "app/out")
+
+
+def test_a_flavored_build_has_a_pointer_for_each_variant(recorded_gradle):
+    left = _left(recorded_gradle, "assemble_flavored_debug_located")
+
+    pointed = sorted(
+        _pointed(path, text) for path, text in left.items() if path.endswith("/redirect.txt")
+    )
+
+    assert pointed == [
+        "app/build/outputs/apk/free/debug/output-metadata.json",
+        "app/build/outputs/apk/pro/debug/output-metadata.json",
+    ]
+
+
+def test_a_release_build_leaves_the_debug_pointer_metadata_and_apk_in_place(recorded_gradle):
+    """Nothing on disk tells the leftover debug output from this build's release one."""
+    name = "assemble_release_located_after_debug"
+    left = _left(recorded_gradle, name)
+    log = recorded_gradle(name).splitlines()
+
+    assert f"app/build/{POINTERS}/debug/createDebugApkListingFileRedirect/redirect.txt" in left
+    assert f"{ORDINARY}/output-metadata.json" in left
+    assert f"{ORDINARY}/app-debug.apk" in left
+    assert "> Task :app:packageRelease" in log
+    assert "> Task :app:createReleaseApkListingFileRedirect" in log
+    assert not [line for line in log if "packageDebug" in line or "createDebugApk" in line]
+    assert "run first in the same copy" in _gradle_entry(name)["setup"]
+
+
+@pytest.mark.parametrize(
+    ("name", "written"),
+    [
+        ("assemble_debug_located_apk_location", "apk-elsewhere/debug"),
+        ("assemble_debug_located_build_abi", "app/build/intermediates/apk/debug"),
+    ],
+)
+def test_agp_can_write_the_apk_elsewhere_and_leave_an_earlier_one_in_the_ordinary_place(
+    name, written, recorded_gradle
+):
+    """An ordinary debug build, then one with an option Android Studio injects.
+
+    The second build's log names the same packaging task, executed, and the
+    ordinary place still holds a debug APK with metadata that parses and names
+    it: the earlier build's. Only the pointer says where this build's is.
+    """
+    left = _left(recorded_gradle, name)
+    log = recorded_gradle(name).splitlines()
+    entry = _gradle_entry(name)
+
+    assert "-Pandroid.injected." in entry["command"]
+    assert entry["setup"].endswith(
+        "run first in the same copy: gradle --console=plain :app:assembleDebug"
+    )
+    assert "> Task :app:packageDebug" in log
+    assert "> Task :app:createDebugApkListingFileRedirect" in log
+    earlier = json.loads(left[f"{ORDINARY}/output-metadata.json"])
+    assert earlier["variantName"] == "debug"
+    assert f"{ORDINARY}/{earlier['elements'][0]['outputFile']}" in left
+    (pointer,) = [path for path in left if path.endswith("/redirect.txt")]
+    assert _pointed(pointer, left[pointer]) == f"{written}/output-metadata.json"
+    assert left[f"{written}/output-metadata.json"] == left[f"{ORDINARY}/output-metadata.json"]
+    assert f"{written}/app-debug.apk" in left
+
+
+def test_a_described_module_s_banner_carries_the_description_after_its_name(recorded_gradle):
+    name = "assemble_debug_located_described"
+    assert "description = 'The scaffold application'" in _gradle_entry(name)["setup"]
+
+    blank, rule, project, ruled, spaced, answer, closing, following = _answer(recorded_gradle, name)
+
+    assert blank == spaced == closing == ""
+    assert rule == ruled == "-" * 60
+    assert project == "Project ':app' - The scaffold application"
+    assert answer == "buildDir: /scaffold/app/build"
+    assert following
+
+
+def test_the_question_asked_after_a_build_finds_the_build_s_tasks_up_to_date(recorded_gradle):
+    """What is run when no module was named: the same task again, with the question."""
+    name = "assemble_debug_located_rerun"
+    entry = _gradle_entry(name)
+    log = recorded_gradle(name).splitlines()
+
+    assert entry["command"] == (
+        "gradle --console=plain assembleDebug :app:properties --property buildDir"
+    )
+    assert entry["setup"].endswith(
+        "run first in the same copy: gradle --console=plain assembleDebug"
+    )
+    assert "> Task :app:packageDebug UP-TO-DATE" in log
+    assert "> Task :app:createDebugApkListingFileRedirect UP-TO-DATE" in log
+    # The one task that executed is the question's own, and it is the last header.
+    headers = [line for line in log if line.startswith("> Task ")]
+    executed = [line for line in headers if len(line.split()) == 3]
+    assert executed == ["> Task :app:properties"] == headers[-1:]
 
 
 @pytest.mark.parametrize(

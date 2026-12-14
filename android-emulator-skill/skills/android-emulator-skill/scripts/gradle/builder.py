@@ -15,6 +15,7 @@ Timeouts are tunable via the ANDROID_EMU_ prefix:
 """
 
 import contextlib
+import dataclasses
 import os
 import re
 import shlex
@@ -24,6 +25,12 @@ from pathlib import Path
 from common import cli
 from common.env_config import env_int
 
+from .artifacts import (
+    ApkRequest,
+    ResolvedApk,
+    build_dir_question,
+    is_located,
+)
 from .config import Config
 from .results import (
     INSTRUMENTED_RESULTS,
@@ -287,18 +294,99 @@ class BuildRunner:
         cmd.extend(tasks)
         return cmd
 
-    def build(self, clean: bool = False) -> BuildResult:
+    def build(self, clean: bool = False, *, locate: bool = False) -> BuildResult:
         """
         Assemble the project (``assemble<Variant>``).
 
         Args:
             clean: Run a clean task first
+            locate: Also ask Gradle, in this same invocation, where ``--module``
+                builds, so that :meth:`resolve_apk` reads the answer from this
+                build's own log. Without a module there is no project to ask
+                yet: the log names it, and ``resolve_apk`` asks then. The
+                question is one more task for Gradle to run
+                (``<module>:properties``): the build is not the one a plain
+                ``assemble`` requests, it fails if that task does, and with
+                the configuration cache on it has an entry of its own (seen
+                by hand on Gradle 8.13: a plain build's entry is not reused).
 
         Returns:
             BuildResult with parsed errors/warnings.
         """
-        task = self._task_name("assemble")
-        return self._run([task], clean=clean, timeout=BUILD_TIMEOUT)
+        tasks = [self._task_name("assemble")]
+        module = self._module_path()
+        if locate and module is not None:
+            tasks += build_dir_question(module)
+        return self._run(tasks, clean=clean, timeout=BUILD_TIMEOUT)
+
+    def resolve_apk(self, result: BuildResult) -> ResolvedApk:
+        """The APK the build ``result`` produced, and the applicationId it installs as.
+
+        Read from one Gradle invocation's own account (:mod:`gradle.artifacts`):
+        the packaging task its log shows completed for this runner's variant --
+        in ``--module``'s project, or in the one project that has it -- the
+        build directory the same log gives for that module, and AGP's pointer
+        below it to the variant's ``output-metadata.json``.
+
+        A build made with ``locate`` and a module is that invocation. Any
+        other was not asked where the module builds, so the same task is run
+        once more with the question, now that the log has named the module.
+        That second run is then the build whose APK this is: everything is
+        read from its log and nothing from the first, so what is returned is
+        one invocation's account even if the project configured the two
+        differently. Its packaging task has to stand behind the APK itself,
+        which for an unchanged project it does as ``UP-TO-DATE``. It costs one
+        more Gradle invocation, with the build's time limit again.
+
+        Call it on a build's result before anything else builds the project,
+        and use the APK before anything does: the log is that invocation's,
+        and the files are read as they are now.
+
+        Args:
+            result: What :meth:`build` returned.
+
+        Returns:
+            The one verified APK; ``rerun`` says whether it took a second run.
+
+        Raises:
+            ArtifactRefusal: The build did not succeed, or no supported,
+                verified APK can be selected; nothing is guessed among.
+        """
+        request = ApkRequest(variant=self.variant, module=self._module_path())
+        if result.returncode != 0:
+            request.refuse(
+                "unverified_provenance",
+                "the build did not succeed, so nothing it left on disk is its output",
+                "Fix the build first; its errors are in the build's own answer.",
+            )
+        log = result.stdout
+        module = request.packaging_task(log).module
+        rerun = not is_located(log, module)
+        if rerun:
+            tasks = [self._task_name("assemble"), *build_dir_question(module)]
+            asking = f"asking Gradle where module {module} builds (`{' '.join(tasks)}`)"
+            remedy = "Run that yourself to see why; the build before it succeeded."
+            searched = [f"Gradle's {' '.join(build_dir_question(module))}"]
+            try:
+                located = self._run(tasks, clean=False, timeout=BUILD_TIMEOUT)
+            except OSError as error:
+                request.refuse(
+                    "unknown_build_directory",
+                    f"{asking} could not start: {error}",
+                    remedy,
+                    searched=searched,
+                )
+            if located.returncode != 0:
+                ended = (
+                    f"timed out after {located.timeout_seconds}s"
+                    if located.timed_out
+                    else f"exited {located.returncode}"
+                )
+                request.refuse(
+                    "unknown_build_directory", f"{asking} {ended}", remedy, searched=searched
+                )
+            log = located.stdout
+        return dataclasses.replace(request.resolve(log, self.project_dir), rerun=rerun)
 
     def test(self, clean: bool = False, suite: str | None = None) -> BuildResult:
         """

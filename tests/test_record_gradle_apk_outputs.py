@@ -149,10 +149,129 @@ def test_a_script_naming_no_agp_version_or_two_is_refused(tmp_path, plugins):
         recorder._agp_version(tmp_path)
 
 
+def _leaving(monkeypatch, files: dict[str, bytes]) -> None:
+    """A Gradle that leaves ``files`` in the copy it ran in."""
+
+    def fake_run(_gradle, _fixture, cwd=None, env=None, args=None):
+        for relative, held in files.items():
+            (cwd / relative).parent.mkdir(parents=True, exist_ok=True)
+            (cwd / relative).write_bytes(held)
+        return "> Task :app:packageDebug\n", 0
+
+    monkeypatch.setattr(recorder, "_run", fake_run)
+
+
+def test_a_snapshot_holds_each_matched_file_s_text_and_names_the_others(corpus, monkeypatch):
+    _leaving(
+        monkeypatch,
+        {
+            "out/apk/debug/app-debug.apk": b"\x00\xffnot text",
+            "out/apk/debug/output-metadata.json": b'{"version": 3}\n',
+            "out/pointer/redirect.txt": b"#- File Locator -\n",
+            "out/unmatched/notes.txt": b"left out\n",
+        },
+    )
+    probe = _probe(
+        prime=False,
+        unchanged_glob=None,
+        fresh_copy=True,
+        snapshot_globs=("out/apk/**/*", "out/pointer/**/*", "nothing/here/**/*"),
+        snapshot_fixture="probe_left",
+    )
+    monkeypatch.setattr(recorder, "FIXTURES", [*recorder.FIXTURES, probe])
+
+    assert recorder.record("gradle", only={"probe"}) == 0
+
+    assert json.loads((corpus / "probe_left.json").read_text(encoding="utf-8")) == {
+        "out/apk/debug/app-debug.apk": None,
+        "out/apk/debug/output-metadata.json": '{"version": 3}\n',
+        "out/pointer/redirect.txt": "#- File Locator -\n",
+    }
+    entry = _entry(corpus, "probe_left")
+    assert entry["produced_by"] == "probe"
+    assert entry["snapshot_globs"] == list(probe.snapshot_globs)
+
+
+def test_a_snapshot_asked_for_by_its_own_name_runs_the_build_that_writes_it(corpus, monkeypatch):
+    """A later fixture is recorded first, so the manifest is merged, not started."""
+    _leaving(monkeypatch, {"out/apk/debug/output-metadata.json": b'{"version": 3}\n'})
+    probe = _probe(
+        prime=False,
+        unchanged_glob=None,
+        fresh_copy=True,
+        snapshot_globs=("out/apk/**/*",),
+        snapshot_fixture="probe_left",
+    )
+    later = _probe(name="probe_later", prime=False, unchanged_glob=None, fresh_copy=True)
+    monkeypatch.setattr(recorder, "FIXTURES", [*recorder.FIXTURES, probe, later])
+    assert recorder.record("gradle", only={"probe_later"}) == 0
+    assert not (corpus / "probe.txt").exists()
+
+    assert recorder.record("gradle", only={"probe_left"}) == 0
+
+    assert (corpus / "probe.txt").is_file()
+    assert (corpus / "probe_left.json").is_file()
+    manifest = json.loads((corpus / "MANIFEST.json").read_text(encoding="utf-8"))
+    names = [entry["name"] for entry in manifest["fixtures"]]
+    # A sidecar comes right after the fixture that wrote it, wherever that sorts.
+    assert names == ["probe", "probe_left", "probe_later"]
+
+
+def test_every_sidecar_is_listed_under_the_fixture_that_writes_it(monkeypatch, capsys):
+    monkeypatch.setattr(recorder.sys, "argv", ["record_gradle_fixtures.py", "--list"])
+
+    recorder.main()
+
+    listed = capsys.readouterr().out.splitlines()
+    sidecars = [
+        (sidecar, fixture.name)
+        for fixture in recorder.FIXTURES
+        for sidecar in (fixture.results_fixture, fixture.tree_fixture, fixture.snapshot_fixture)
+        if sidecar is not None
+    ]
+    assert ("apk_located_debug", "assemble_debug_located") in sidecars
+    for sidecar, parent in sidecars:
+        assert f"  {sidecar}  (written by {parent})" in listed
+    assert dict(sidecars) == recorder._sidecar_parents()
+
+
+def test_a_snapshot_that_matches_no_file_records_nothing(corpus, monkeypatch, capsys):
+    _leaving(monkeypatch, {"out/apk/debug/app-debug.apk": b""})
+    probe = _probe(
+        prime=False,
+        unchanged_glob=None,
+        fresh_copy=True,
+        snapshot_globs=("elsewhere/**/*",),
+        snapshot_fixture="probe_left",
+    )
+    monkeypatch.setattr(recorder, "FIXTURES", [*recorder.FIXTURES, probe])
+
+    assert recorder.record("gradle", only={"probe"}) == 1
+
+    assert not list(corpus.glob("probe*"))
+    assert "matched no file" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("property_arg", "admitted"),
+    [
+        ("-Pandroid.injected.apk.location=../apk-elsewhere", True),
+        ("-Pandroid.injected.build.abi=x86_64", True),
+        ("-Pandroid.injected.invoked.from.ide=true", False),
+        ("-Pandroid.injected.build.api=35", False),
+    ],
+)
+def test_only_the_enumerated_injected_options_reach_gradle(property_arg, admitted):
+    refusal = recorder._args_refusal(_probe(args=[*ASSEMBLE, property_arg]))
+
+    assert (refusal is None) is admitted
+    assert admitted or property_arg in refusal
+
+
 def test_the_apk_fixtures_run_only_enumerated_args_and_reach_no_device():
     apk_fixtures = [f for f in recorder.FIXTURES if f.name.startswith("assemble_")]
 
-    assert len(apk_fixtures) == 5
+    assert len(apk_fixtures) == 14
     assert recorder._args_refusals(apk_fixtures) == []
     for fixture in apk_fixtures:
         assert fixture.android_serial is None, fixture.name

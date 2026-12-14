@@ -1,0 +1,10 @@
+{
+  "app/build/intermediates/apk_ide_redirect_file/debug/createDebugApkListingFileRedirect/redirect.txt": "#- File Locator -\nlistingFile=../../../../outputs/apk/debug/output-metadata.json\n",
+  "app/build/intermediates/apk_ide_redirect_file/release/createReleaseApkListingFileRedirect/redirect.txt": "#- File Locator -\nlistingFile=../../../../outputs/apk/release/output-metadata.json\n",
+  "app/build/outputs/apk/debug/app-debug.apk": null,
+  "app/build/outputs/apk/debug/output-metadata.json": "{\n  \"version\": 3,\n  \"artifactType\": {\n    \"type\": \"APK\",\n    \"kind\": \"Directory\"\n  },\n  \"applicationId\": \"com.example.composefixture\",\n  \"variantName\": \"debug\",\n  \"elements\": [\n    {\n      \"type\": \"SINGLE\",\n      \"filters\": [],\n      \"attributes\": [],\n      \"versionCode\": 1,\n      \"versionName\": \"1.0\",\n      \"outputFile\": \"app-debug.apk\"\n    }\n  ],\n  \"elementType\": \"File\",\n  \"minSdkVersionForDexing\": 24\n}",
+  "app/build/outputs/apk/release/app-release-unsigned.apk": null,
+  "app/build/outputs/apk/release/baselineProfiles/0/app-release-unsigned.dm": null,
+  "app/build/outputs/apk/release/baselineProfiles/1/app-release-unsigned.dm": null,
+  "app/build/outputs/apk/release/output-metadata.json": "{\n  \"version\": 3,\n  \"artifactType\": {\n    \"type\": \"APK\",\n    \"kind\": \"Directory\"\n  },\n  \"applicationId\": \"com.example.composefixture\",\n  \"variantName\": \"release\",\n  \"elements\": [\n    {\n      \"type\": \"SINGLE\",\n      \"filters\": [],\n      \"attributes\": [],\n      \"versionCode\": 1,\n      \"versionName\": \"1.0\",\n      \"outputFile\": \"app-release-unsigned.apk\"\n    }\n  ],\n  \"elementType\": \"File\",\n  \"baselineProfiles\": [\n    {\n      \"minApi\": 28,\n      \"maxApi\": 30,\n      \"baselineProfiles\": [\n        \"baselineProfiles/1/app-release-unsigned.dm\"\n      ]\n    },\n    {\n      \"minApi\": 31,\n      \"maxApi\": 2147483647,\n      \"baselineProfiles\": [\n        \"baselineProfiles/0/app-release-unsigned.dm\"\n      ]\n    }\n  ],\n  \"minSdkVersionForDexing\": 24\n}"
+}
