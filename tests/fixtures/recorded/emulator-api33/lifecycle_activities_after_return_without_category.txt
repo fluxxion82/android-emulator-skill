@@ -1,0 +1,286 @@
+ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)
+Display #0 (activities from top to bottom):
+  * Task{50115b0 #19 type=standard A=10181:com.example.composefixture U=0 visible=true visibleRequested=true mode=fullscreen translucent=false sz=3}
+    mLastNonFullscreenBounds=Rect(287, 672 - 794, 1752)
+    isSleeping=false
+    topResumedActivity=ActivityRecord{83f2f0d u0 com.example.composefixture/.DefaultActivity} t19}
+    * Hist  #2: ActivityRecord{83f2f0d u0 com.example.composefixture/.DefaultActivity} t19}
+      packageName=com.example.composefixture processName=com.example.composefixture
+      launchedFromUid=2000 launchedFromPackage=com.android.shell launchedFromFeature=null userId=0
+      app=ProcessRecord{44b2ec2 11498:com.example.composefixture/u0a181}
+      Intent { act=android.intent.action.MAIN flg=0x10400000 cmp=com.example.composefixture/.DefaultActivity }
+      rootOfTask=false task=Task{50115b0 #19 type=standard A=10181:com.example.composefixture}
+      taskAffinity=10181:com.example.composefixture
+      mActivityComponent=com.example.composefixture/.DefaultActivity
+      baseDir=/data/app/~~OGMlwAerBJUZLqAwyC3BzQ==/com.example.composefixture-xvWe6jJ7BhuwaQOXaL5kMg==/base.apk
+      dataDir=/data/user/0/com.example.composefixture
+      stateNotNeeded=false componentSpecified=false mActivityType=standard
+      compat={420dpi} labelRes=0x0 icon=0x0 theme=0x1030241
+      mLastReportedConfigurations:
+        mGlobalConfig={1.0 310mcc260mnc [en_US] ldltr sw411dp w411dp h875dp 420dpi nrml long port finger -keyb/v/h -nav/h winConfig={ mBounds=Rect(0, 0 - 1080, 2424) mAppBounds=Rect(0, 0 - 1080, 2361) mMaxBounds=Rect(0, 0 - 1080, 2424) mDisplayRotation=ROTATION_0 mWindowingMode=fullscreen mDisplayWindowingMode=fullscreen mActivityType=undefined mAlwaysOnTop=undefined mRotation=ROTATION_0} as.2 s.76 fontWeightAdjustment=0}
+        mOverrideConfig={1.0 310mcc260mnc [en_US] ldltr sw411dp w411dp h875dp 420dpi nrml long port finger -keyb/v/h -nav/h winConfig={ mBounds=Rect(0, 0 - 1080, 2424) mAppBounds=Rect(0, 0 - 1080, 2361) mMaxBounds=Rect(0, 0 - 1080, 2424) mDisplayRotation=ROTATION_0 mWindowingMode=fullscreen mDisplayWindowingMode=fullscreen mActivityType=standard mAlwaysOnTop=undefined mRotation=ROTATION_0} as.2 s.1 fontWeightAdjustment=0}
+      CurrentConfiguration={1.0 310mcc260mnc [en_US] ldltr sw411dp w411dp h875dp 420dpi nrml long port finger -keyb/v/h -nav/h winConfig={ mBounds=Rect(0, 0 - 1080, 2424) mAppBounds=Rect(0, 0 - 1080, 2361) mMaxBounds=Rect(0, 0 - 1080, 2424) mDisplayRotation=ROTATION_0 mWindowingMode=fullscreen mDisplayWindowingMode=fullscreen mActivityType=standard mAlwaysOnTop=undefined mRotation=ROTATION_0} as.2 s.1 fontWeightAdjustment=0}
+      taskDescription: label="null" icon=null iconResource=/0 iconFilename=null primaryColor=fff5f5f5
+        backgroundColor=fffafafa statusBarColor=ff757575 navigationBarColor=ff000000
+       backgroundColorFloating=ffffffff
+      launchFailed=false launchCount=1 lastLaunchTime=-1s823ms
+      mHaveState=false mIcicle=null
+      state=RESUMED stopped=false delayedResume=false finishing=false
+      keysPaused=false inHistory=true idle=true
+      occludesParent=true noDisplay=false immersive=false launchMode=0
+      frozenBeforeDestroy=false forceNewConfig=false
+      mActivityType=standard
+      mImeInsetsFrozenUntilStartInput=false
+      windows=[Window{f0537ed u0 com.example.composefixture/com.example.composefixture.DefaultActivity}, Window{db853c u0 Splash Screen com.example.composefixture}]
+      windowType=2
+      mOccludesParent=true
+      overrideOrientation=SCREEN_ORIENTATION_UNSPECIFIED
+      requestedOrientation=SCREEN_ORIENTATION_UNSPECIFIED
+      mVisibleRequested=true mVisible=true mClientVisible=true reportedDrawn=true reportedVisible=false
+      mNumInterestingWindows=1 mNumDrawnWindows=1 allDrawn=true lastAllDrawn=true)
+      startingData=null firstWindowDrawn=true mIsExiting=false
+      resizeMode=RESIZE_MODE_RESIZEABLE_VIA_SDK_VERSION
+      mLastReportedMultiWindowMode=false mLastReportedPictureInPictureMode=false
+      supportsSizeChanges=SIZE_CHANGES_UNSUPPORTED_METADATA
+      configChanges=0x3
+      neverSandboxDisplayApis=false
+      alwaysSandboxDisplayApis=false
+      areBoundsLetterboxed=false
+      mCameraCompatControlState=hidden
+      mCameraCompatControlEnabled=false
+      Local Activity 5345ffd State:
+        mResumed=true mStopped=false mFinished=false
+        mIsInMultiWindowMode=false mIsInPictureInPictureMode=false
+        mChangingConfigurations=false
+        mCurrentConfig={1.0 310mcc260mnc [en_US] ldltr sw411dp w411dp h875dp 420dpi nrml long port finger -keyb/v/h -nav/h winConfig={ mBounds=Rect(0, 0 - 1080, 2424) mAppBounds=Rect(0, 0 - 1080, 2361) mMaxBounds=Rect(0, 0 - 1080, 2424) mDisplayRotation=ROTATION_0 mWindowingMode=fullscreen mDisplayWindowingMode=fullscreen mActivityType=standard mAlwaysOnTop=undefined mRotation=ROTATION_0} as.2 s.1 fontWeightAdjustment=0}
+        mLoadersStarted=true
+        Active Fragments in 73a24f2:
+          #0: ReportFragment{2fa743 #0 androidx.lifecycle.LifecycleDispatcher.report_fragment_tag}
+            mFragmentId=#0 mContainerId=#0 mTag=androidx.lifecycle.LifecycleDispatcher.report_fragment_tag
+            mState=5 mIndex=0 mWho=android:fragment:0 mBackStackNesting=0
+            mAdded=true mRemoving=false mFromLayout=false mInLayout=false
+            mHidden=false mDetached=false mMenuVisible=true mHasMenu=false
+            mRetainInstance=false mRetaining=false mUserVisibleHint=true
+            mFragmentManager=FragmentManager{73a24f2 in HostCallbacks{a12d1c0}}
+            mHost=android.app.Activity$HostCallbacks@a12d1c0
+            Child FragmentManager{6bfef9 in ReportFragment{2fa743}}:
+              FragmentManager misc state:
+                mHost=android.app.Activity$HostCallbacks@a12d1c0
+                mContainer=android.app.Fragment$1@3419e3e
+                mParent=ReportFragment{2fa743 #0 androidx.lifecycle.LifecycleDispatcher.report_fragment_tag}
+                mCurState=5 mStateSaved=false mDestroyed=false
+        Added Fragments:
+          #0: ReportFragment{2fa743 #0 androidx.lifecycle.LifecycleDispatcher.report_fragment_tag}
+        FragmentManager misc state:
+          mHost=android.app.Activity$HostCallbacks@a12d1c0
+          mContainer=android.app.Activity$HostCallbacks@a12d1c0
+          mCurState=5 mStateSaved=false mDestroyed=false
+      ViewRoot:
+        mAdded=true
+        mRemoved=false
+        mStopped=false
+        mPausedForTransition=false
+        mConsumeBatchedInputScheduled=false
+        mConsumeBatchedInputImmediatelyScheduled=false
+        mPendingInputEventCount=0
+        mProcessInputEventsScheduled=false
+        mTraversalScheduled=false
+        mReportNextDraw=false
+        mLocalSyncState=3
+        mLastReportedMergedConfiguration={mGlobalConfig={1.0 310mcc260mnc [en_US] ldltr sw411dp w411dp h875dp 420dpi nrml long port finger -keyb/v/h -nav/h winConfig={ mBounds=Rect(0, 0 - 1080, 2424) mAppBounds=Rect(0, 0 - 1080, 2361) mMaxBounds=Rect(0, 0 - 1080, 2424) mDisplayRotation=ROTATION_0 mWindowingMode=fullscreen mDisplayWindowingMode=fullscreen mActivityType=undefined mAlwaysOnTop=undefined mRotation=ROTATION_0} as.2 s.76 fontWeightAdjustment=0} mOverrideConfig={1.0 310mcc260mnc [en_US] ldltr sw411dp w411dp h875dp 420dpi nrml long port finger -keyb/v/h -nav/h winConfig={ mBounds=Rect(0, 0 - 1080, 2424) mAppBounds=Rect(0, 0 - 1080, 2361) mMaxBounds=Rect(0, 0 - 1080, 2424) mDisplayRotation=ROTATION_0 mWindowingMode=fullscreen mDisplayWindowingMode=fullscreen mActivityType=standard mAlwaysOnTop=undefined mRotation=ROTATION_0} as.2 s.1 fontWeightAdjustment=0}}
+        mLastConfigurationFromResources={1.0 310mcc260mnc [en_US] ldltr sw411dp w411dp h875dp 420dpi nrml long port finger -keyb/v/h -nav/h winConfig={ mBounds=Rect(0, 0 - 1080, 2424) mAppBounds=Rect(0, 0 - 1080, 2361) mMaxBounds=Rect(0, 0 - 1080, 2424) mDisplayRotation=ROTATION_0 mWindowingMode=fullscreen mDisplayWindowingMode=fullscreen mActivityType=standard mAlwaysOnTop=undefined mRotation=ROTATION_0} as.2 s.1 fontWeightAdjustment=0}
+        mIsAmbientMode=false
+        mUnbufferedInputSource=0
+        mAttachInfo=         AttachInfo:
+          mHasWindowFocus=true
+          mWindowVisibility=0
+          mInTouchMode=true
+          mUnbufferedDispatchRequested=false
+        android.view.ViewRootImpl$NativePreImeInputStage: mQueueLength=0
+        android.view.ViewRootImpl$ImeInputStage: mQueueLength=0
+        android.view.ViewRootImpl$NativePostImeInputStage: mQueueLength=0
+        android.view.ViewRootImpl$WindowInputEventReceiver
+         mInputChannel: f0537ed com.example.composefixture/com.example.composefixture.DefaultActivity (client)
+         mSeqMap: {}
+         mReceiverPtr:
+          mInputConsumer:
+            mResampleTouch = true
+            mChannel = f0537ed com.example.composefixture/com.example.composefixture.DefaultActivity (client)
+            mMsgDeferred: false
+            Batches:
+                <empty>
+            mSeqChains:
+                <empty>
+            mConsumeTimes:
+                <empty>
+            
+          mBatchedInputEventPending: false
+          mOutboundQueue:
+            <empty>
+          
+      Choreographer:
+        mFrameScheduled=false
+        mLastFrameTime=2730338 (83 ms ago)
+      InsetsController:
+        InsetsState
+          mDisplayFrame=Rect(0, 0 - 1080, 2424)
+          mDisplayCutout=DisplayCutout{insets=Rect(0, 0 - 0, 0) waterfall=Insets{left=0, top=0, right=0, bottom=0} boundingRect={Bounds=[Rect(0, 0 - 0, 0), Rect(0, 0 - 0, 0), Rect(0, 0 - 0, 0), Rect(0, 0 - 0, 0)]} cutoutPathParserInfo={CutoutPathParserInfo{displayWidth=0 displayHeight=0 physicalDisplayWidth=0 physicalDisplayHeight=0 density={0.0} cutoutSpec={} rotation={0} scale={0.0} physicalPixelDisplaySizeRatio={0.0}}}}
+          mRoundedCorners=RoundedCorners{[RoundedCorner{position=TopLeft, radius=0, center=Point(0, 0)}, RoundedCorner{position=TopRight, radius=0, center=Point(0, 0)}, RoundedCorner{position=BottomRight, radius=0, center=Point(0, 0)}, RoundedCorner{position=BottomLeft, radius=0, center=Point(0, 0)}]}
+          mRoundedCornerFrame=Rect(0, 0 - 1080, 2424)
+          mPrivacyIndicatorBounds=PrivacyIndicatorBounds {static bounds=Rect(827, 0 - 1043, 63) rotation=0}
+            InsetsSource type=ITYPE_STATUS_BAR frame=[0,0][1080,63] visible=true insetsRoundedCornerFrame=false
+            InsetsSource type=ITYPE_NAVIGATION_BAR frame=[0,2361][1080,2424] visible=true insetsRoundedCornerFrame=false
+            InsetsSource type=ITYPE_LEFT_GESTURES frame=[0,0][78,2424] visible=true insetsRoundedCornerFrame=false
+            InsetsSource type=ITYPE_RIGHT_GESTURES frame=[1002,0][1080,2424] visible=true insetsRoundedCornerFrame=false
+            InsetsSource type=ITYPE_TOP_MANDATORY_GESTURES frame=[0,0][1080,63] visible=true insetsRoundedCornerFrame=false
+            InsetsSource type=ITYPE_BOTTOM_MANDATORY_GESTURES frame=[0,2340][1080,2424] visible=true insetsRoundedCornerFrame=false
+            InsetsSource type=ITYPE_TOP_TAPPABLE_ELEMENT frame=[0,0][1080,63] visible=true insetsRoundedCornerFrame=false
+            InsetsSource type=ITYPE_BOTTOM_TAPPABLE_ELEMENT frame=[0,0][0,0] visible=true insetsRoundedCornerFrame=false
+            InsetsSource type=ITYPE_IME frame=[0,0][0,0] visibleFrame=[0,2298][1080,2424] visible=false insetsRoundedCornerFrame=false
+      WindowOnBackDispatcher:
+          Top Callback: android.view.ViewRootImpl$$ExternalSyntheticLambda14@2fd6fef
+          Callbacks: 
+            Callback: android.view.ViewRootImpl$$ExternalSyntheticLambda14@2fd6fef Priority=0
+      View Hierarchy:
+        DecorView@31b749f[DefaultActivity]
+          android.widget.LinearLayout{23349ec V.E...... ........ 0,0-1080,2361}
+            android.view.ViewStub{8e491b5 G.E...... ......I. 0,0-0,0 #10201c5 android:id/action_mode_bar_stub}
+            android.widget.FrameLayout{4b5604a V.E...... ........ 0,63-1080,2361 #1020002 android:id/content}
+              androidx.compose.ui.platform.ComposeView{7ccbbbb V.E...... ........ 0,0-1080,2298}
+                androidx.compose.ui.platform.AndroidComposeView{ee515b9 VFED..... ........ 0,0-1080,2298 aid=1073741824}
+          android.view.View{10118d8 V.ED..... ........ 0,2361-1080,2424 #1020030 android:id/navigationBarBackground}
+          android.view.View{2199431 V.ED..... ........ 0,0-1080,63 #102002f android:id/statusBarBackground}
+      Looper (main, tid 2) {ef13716}
+        Message 0: { when=+798ms what=131 obj=android.app.ActivityThread$ProviderRefCount@c815897 target=android.app.ActivityThread$H }
+        Message 1: { when=+5s6ms callback=androidx.profileinstaller.ProfileInstallerInitializer$$ExternalSyntheticLambda1 target=android.os.Handler }
+        (Total messages: 2, polling=false, quitting=false)
+      ResourcesManager:
+        total apks: 4
+        resources: 3
+        resource impls: 2
+      1 dumpables:
+      #0: AutofillManager
+            AutofillManager:
+              sessionId: 2147483647
+              state: UNKNOWN
+              context: com.example.composefixture.DefaultActivity@5345ffd
+              service client: null
+              client: android.view.autofill.AutofillClientController@7daea84 (android.os.BinderProxy@47df41)
+              enabled: false
+              enabledAugmentedOnly: false
+              hasService: true
+              hasCallback: true
+              onInvisibleCalled false
+              last autofilled data: null
+              id of last fill UI shown: null
+              tracked views: null
+              fillable ids: null
+              entered ids: null
+              save trigger id: null
+              save on finish(): false
+              options: logLvl=2, compatMode=false, augmented=false, appDisabledExpiration=0
+              compat mode enabled:   fill dialog enabled: false
+              fill dialog enabled hints: [password, passwordAuto, creditCardNumber, creditCardSecurityCode, creditCardExpirationDate]
+            false
+              debug: true verbose: false
+            Autofill Compat Mode: false
+  * Task{50115b0 #19 type=standard A=10181:com.example.composefixture U=0 visible=true visibleRequested=true mode=fullscreen translucent=false sz=3}
+    mLastNonFullscreenBounds=Rect(287, 672 - 794, 1752)
+    isSleeping=false
+    topResumedActivity=ActivityRecord{83f2f0d u0 com.example.composefixture/.DefaultActivity} t19}
+    * Hist  #1: ActivityRecord{521817f u0 com.example.composefixture/.StateActivity} t19}
+      packageName=com.example.composefixture processName=com.example.composefixture
+      launchedFromUid=10181 launchedFromPackage=com.example.composefixture launchedFromFeature=null userId=0
+      app=null
+      Intent { cmp=com.example.composefixture/.StateActivity }
+      rootOfTask=false task=Task{50115b0 #19 type=standard A=10181:com.example.composefixture}
+      taskAffinity=10181:com.example.composefixture
+      mActivityComponent=com.example.composefixture/.StateActivity
+      baseDir=/data/app/~~OGMlwAerBJUZLqAwyC3BzQ==/com.example.composefixture-xvWe6jJ7BhuwaQOXaL5kMg==/base.apk
+      dataDir=/data/user/0/com.example.composefixture
+      stateNotNeeded=false componentSpecified=false mActivityType=standard
+      compat={420dpi} labelRes=0x0 icon=0x0 theme=0x1030241
+      mLastReportedConfigurations:
+        mGlobalConfig={1.0 310mcc260mnc [en_US] ldltr sw411dp w411dp h875dp 420dpi nrml long port finger -keyb/v/h -nav/h winConfig={ mBounds=Rect(0, 0 - 1080, 2424) mAppBounds=Rect(0, 0 - 1080, 2361) mMaxBounds=Rect(0, 0 - 1080, 2424) mDisplayRotation=ROTATION_0 mWindowingMode=fullscreen mDisplayWindowingMode=fullscreen mActivityType=undefined mAlwaysOnTop=undefined mRotation=ROTATION_0} as.2 s.76 fontWeightAdjustment=0}
+        mOverrideConfig={1.0 310mcc260mnc [en_US] ldltr sw411dp w411dp h875dp 420dpi nrml long port finger -keyb/v/h -nav/h winConfig={ mBounds=Rect(0, 0 - 1080, 2424) mAppBounds=Rect(0, 0 - 1080, 2361) mMaxBounds=Rect(0, 0 - 1080, 2424) mDisplayRotation=ROTATION_0 mWindowingMode=fullscreen mDisplayWindowingMode=fullscreen mActivityType=standard mAlwaysOnTop=undefined mRotation=ROTATION_0} as.2 s.1 fontWeightAdjustment=0}
+      CurrentConfiguration={1.0 310mcc260mnc [en_US] ldltr sw411dp w411dp h875dp 420dpi nrml long port finger -keyb/v/h -nav/h winConfig={ mBounds=Rect(0, 0 - 1080, 2424) mAppBounds=Rect(0, 0 - 1080, 2361) mMaxBounds=Rect(0, 0 - 1080, 2424) mDisplayRotation=ROTATION_0 mWindowingMode=fullscreen mDisplayWindowingMode=fullscreen mActivityType=standard mAlwaysOnTop=undefined mRotation=ROTATION_0} as.2 s.1 fontWeightAdjustment=0}
+      taskDescription: label="null" icon=null iconResource=/0 iconFilename=null primaryColor=fff5f5f5
+        backgroundColor=fffafafa statusBarColor=ff757575 navigationBarColor=ff000000
+       backgroundColorFloating=ffffffff
+      launchFailed=false launchCount=0 lastLaunchTime=-20s235ms
+      mHaveState=true mIcicle=Bundle[mParcelledData.dataSize=1888]
+      state=DESTROYED stopped=true delayedResume=false finishing=false
+      keysPaused=false inHistory=true idle=true
+      occludesParent=true noDisplay=false immersive=false launchMode=0
+      frozenBeforeDestroy=false forceNewConfig=false
+      mActivityType=standard
+      mImeInsetsFrozenUntilStartInput=true
+      windows=[]
+      windowType=2
+      mOccludesParent=true
+      overrideOrientation=SCREEN_ORIENTATION_UNSPECIFIED
+      requestedOrientation=SCREEN_ORIENTATION_UNSPECIFIED
+      mVisibleRequested=false mVisible=false mClientVisible=false reportedDrawn=false reportedVisible=false
+      mAppStopped=true
+      mNumInterestingWindows=1 mNumDrawnWindows=1 allDrawn=true lastAllDrawn=true)
+      nowVisible=false lastVisibleTime=-19s475ms
+      resizeMode=RESIZE_MODE_RESIZEABLE_VIA_SDK_VERSION
+      mLastReportedMultiWindowMode=false mLastReportedPictureInPictureMode=false
+      supportsSizeChanges=SIZE_CHANGES_UNSUPPORTED_METADATA
+      configChanges=0x3
+      neverSandboxDisplayApis=false
+      alwaysSandboxDisplayApis=false
+      mCameraCompatControlState=hidden
+      mCameraCompatControlEnabled=false
+  * Task{50115b0 #19 type=standard A=10181:com.example.composefixture U=0 visible=true visibleRequested=true mode=fullscreen translucent=false sz=3}
+    mLastNonFullscreenBounds=Rect(287, 672 - 794, 1752)
+    isSleeping=false
+    topResumedActivity=ActivityRecord{83f2f0d u0 com.example.composefixture/.DefaultActivity} t19}
+    * Hist  #0: ActivityRecord{3960747 u0 com.example.composefixture/.DefaultActivity} t19}
+      packageName=com.example.composefixture processName=com.example.composefixture
+      launchedFromUid=2000 launchedFromPackage=com.android.shell launchedFromFeature=null userId=0
+      app=null
+      Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] flg=0x10000000 cmp=com.example.composefixture/.DefaultActivity (has extras) }
+      rootOfTask=true task=Task{50115b0 #19 type=standard A=10181:com.example.composefixture}
+      taskAffinity=10181:com.example.composefixture
+      mActivityComponent=com.example.composefixture/.DefaultActivity
+      baseDir=/data/app/~~OGMlwAerBJUZLqAwyC3BzQ==/com.example.composefixture-xvWe6jJ7BhuwaQOXaL5kMg==/base.apk
+      dataDir=/data/user/0/com.example.composefixture
+      stateNotNeeded=false componentSpecified=false mActivityType=standard
+      compat={420dpi} labelRes=0x0 icon=0x0 theme=0x1030241
+      mLastReportedConfigurations:
+        mGlobalConfig={1.0 310mcc260mnc [en_US] ldltr sw411dp w411dp h875dp 420dpi nrml long port finger -keyb/v/h -nav/h winConfig={ mBounds=Rect(0, 0 - 1080, 2424) mAppBounds=Rect(0, 0 - 1080, 2361) mMaxBounds=Rect(0, 0 - 1080, 2424) mDisplayRotation=ROTATION_0 mWindowingMode=fullscreen mDisplayWindowingMode=fullscreen mActivityType=undefined mAlwaysOnTop=undefined mRotation=ROTATION_0} as.2 s.76 fontWeightAdjustment=0}
+        mOverrideConfig={1.0 310mcc260mnc [en_US] ldltr sw411dp w411dp h875dp 420dpi nrml long port finger -keyb/v/h -nav/h winConfig={ mBounds=Rect(0, 0 - 1080, 2424) mAppBounds=Rect(0, 0 - 1080, 2361) mMaxBounds=Rect(0, 0 - 1080, 2424) mDisplayRotation=ROTATION_0 mWindowingMode=fullscreen mDisplayWindowingMode=fullscreen mActivityType=standard mAlwaysOnTop=undefined mRotation=ROTATION_0} as.2 s.1 fontWeightAdjustment=0}
+      CurrentConfiguration={1.0 310mcc260mnc [en_US] ldltr sw411dp w411dp h875dp 420dpi nrml long port finger -keyb/v/h -nav/h winConfig={ mBounds=Rect(0, 0 - 1080, 2424) mAppBounds=Rect(0, 0 - 1080, 2361) mMaxBounds=Rect(0, 0 - 1080, 2424) mDisplayRotation=ROTATION_0 mWindowingMode=fullscreen mDisplayWindowingMode=fullscreen mActivityType=standard mAlwaysOnTop=undefined mRotation=ROTATION_0} as.2 s.1 fontWeightAdjustment=0}
+      taskDescription: label="null" icon=null iconResource=/0 iconFilename=null primaryColor=fff5f5f5
+        backgroundColor=fffafafa statusBarColor=ff757575 navigationBarColor=ff000000
+       backgroundColorFloating=ffffffff
+      launchFailed=false launchCount=0 lastLaunchTime=-21s578ms
+      mHaveState=true mIcicle=Bundle[mParcelledData.dataSize=1556]
+      state=DESTROYED stopped=true delayedResume=false finishing=false
+      keysPaused=false inHistory=true idle=true
+      occludesParent=true noDisplay=false immersive=false launchMode=0
+      frozenBeforeDestroy=false forceNewConfig=false
+      mActivityType=standard
+      mImeInsetsFrozenUntilStartInput=true
+      windows=[]
+      windowType=2
+      mOccludesParent=true
+      overrideOrientation=SCREEN_ORIENTATION_UNSPECIFIED
+      requestedOrientation=SCREEN_ORIENTATION_UNSPECIFIED
+      mVisibleRequested=false mVisible=false mClientVisible=false reportedDrawn=false reportedVisible=false
+      mAppStopped=true
+      mNumInterestingWindows=1 mNumDrawnWindows=0 allDrawn=true lastAllDrawn=true)
+      startingWindow=null startingSurface=null startingDisplayed=false startingMoved=true mVisibleSetFromTransferredStartingWindow=false
+      resizeMode=RESIZE_MODE_RESIZEABLE_VIA_SDK_VERSION
+      mLastReportedMultiWindowMode=false mLastReportedPictureInPictureMode=false
+      supportsSizeChanges=SIZE_CHANGES_UNSUPPORTED_METADATA
+      configChanges=0x3
+      neverSandboxDisplayApis=false
+      alwaysSandboxDisplayApis=false
+      mCameraCompatControlState=hidden
+      mCameraCompatControlEnabled=false
+  Resumed activities in task display areas (from top to bottom):
+    Resumed: ActivityRecord{83f2f0d u0 com.example.composefixture/.DefaultActivity} t19}
+
+  ResumedActivity: ActivityRecord{83f2f0d u0 com.example.composefixture/.DefaultActivity} t19}

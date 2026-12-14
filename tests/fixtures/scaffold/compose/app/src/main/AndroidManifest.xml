@@ -8,7 +8,10 @@
     .TestTagsActivity  testTagsAsResourceId=true -> Modifier.testTag surfaces
                                                     as resource-id
 
-  Launch them by explicit component; neither reads any intent extra:
+  Launch them by explicit component. .TestTagsActivity reads no intent extra;
+  .DefaultActivity reads one, the boolean extra open_state (am start's ez
+  option; a double hyphen cannot be written inside an XML comment), which
+  opens .StateActivity when true:
     adb shell am start -n com.example.composefixture/.DefaultActivity
     adb shell am start -n com.example.composefixture/.TestTagsActivity
 -->
@@ -75,6 +78,16 @@
         <activity
             android:name=".CrashOnLaunchActivity"
             android:exported="true" />
+
+        <!--
+          Two fields and a checkbox, one field held by rememberSaveable and the
+          rest by remember. Not exported: .DefaultActivity opens it when started
+          with the boolean extra open_state true, so it sits above the launcher activity in
+          one task. Recorded as `lifecycle_*`; see StateActivity.kt.
+        -->
+        <activity
+            android:name=".StateActivity"
+            android:exported="false" />
 
         <!--
           Blocks its own main thread for 40s so ActivityManager reports a real

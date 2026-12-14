@@ -1,0 +1,57 @@
+ACTIVITY MANAGER RECENT TASKS (dumpsys activity recents)
+mRecentsUid=10174
+mRecentsComponent=ComponentInfo{com.google.android.apps.nexuslauncher/com.android.quickstep.RecentsActivity}
+mFreezeTaskListReordering=false
+mFreezeTaskListReorderingPendingTimeout=false
+mHiddenTasks=[Task{169edc4 #8 type=standard A=10205:com.example.composefixture}]
+  Recent tasks:
+  * Recent #0: Task{2311ca0 #7 type=home I=com.google.android.apps.nexuslauncher/.NexusLauncherActivity}
+    userId=0 effectiveUid=u0a174 mCallingUid=0 mUserSetupComplete=true mCallingPackage=null mCallingFeatureId=null
+    intent={act=android.intent.action.MAIN cat=[android.intent.category.HOME] flg=0x10000100 cmp=com.google.android.apps.nexuslauncher/.NexusLauncherActivity}
+    mActivityComponent=com.google.android.apps.nexuslauncher/.NexusLauncherActivity
+    autoRemoveRecents=false isPersistable=true activityType=2
+    rootWasReset=false mNeverRelinquishIdentity=true mReuseTask=false mLockTaskAuth=LOCK_TASK_AUTH_PINNABLE
+    Activities=[TaskFragment{df73fb8 mode=multi-window}, ActivityRecord{ebed1a3 u0 com.google.android.apps.nexuslauncher/.NexusLauncherActivity t7}]
+    mRootProcess=ProcessRecord{323184c 1181:com.google.android.apps.nexuslauncher/u0a174}
+    taskId=7 rootTaskId=1
+    hasChildPipActivity=false
+    mHasBeenVisible=true
+    mResizeMode=RESIZE_MODE_RESIZEABLE mSupportsPictureInPicture=false isResizeable=true
+    lastActiveTime=3185046 (inactive for 1s)
+  * Recent #1: Task{c0132d3 #18 type=standard A=10214:com.example.composefixture}
+    userId=0 effectiveUid=u0a214 mCallingUid=2000 mUserSetupComplete=true mCallingPackage=com.android.shell mCallingFeatureId=null
+    affinity=10214:com.example.composefixture
+    intent={act=android.intent.action.MAIN flg=0x10000000 cmp=com.example.composefixture/.DefaultActivity}
+    mActivityComponent=com.example.composefixture/.DefaultActivity
+    autoRemoveRecents=false isPersistable=true activityType=1
+    rootWasReset=false mNeverRelinquishIdentity=true mReuseTask=false mLockTaskAuth=LOCK_TASK_AUTH_PINNABLE
+    Activities=[ActivityRecord{42147f8 u0 com.example.composefixture/.DefaultActivity t18}, ActivityRecord{9174d02 u0 com.example.composefixture/.StateActivity t18}]
+    taskId=18 rootTaskId=18
+    hasChildPipActivity=false
+    mHasBeenVisible=true
+    mResizeMode=RESIZE_MODE_RESIZEABLE_VIA_SDK_VERSION mSupportsPictureInPicture=false isResizeable=true
+    lastActiveTime=3185045 (inactive for 1s)
+  * Recent #2: Task{def1aa7 #5 type=home A=1000:com.android.settings.FallbackHome}
+    userId=0 effectiveUid=1000 mCallingUid=0 mUserSetupComplete=false mCallingPackage=null mCallingFeatureId=null
+    affinity=1000:com.android.settings.FallbackHome
+    intent={act=android.intent.action.MAIN cat=[android.intent.category.HOME] flg=0x10800100 cmp=com.android.settings/.FallbackHome}
+    mActivityComponent=com.android.settings/.FallbackHome
+    autoRemoveRecents=false isPersistable=false activityType=2
+    rootWasReset=false mNeverRelinquishIdentity=true mReuseTask=false mLockTaskAuth=LOCK_TASK_AUTH_PINNABLE
+    Activities=[]
+    taskId=5 rootTaskId=5
+    hasChildPipActivity=false
+    mHasBeenVisible=true
+    mResizeMode=RESIZE_MODE_UNRESIZEABLE mSupportsPictureInPicture=false isResizeable=false
+    lastActiveTime=21074 (inactive for 3165s)
+
+  Visible recent tasks (most recent first):
+  * RecentTaskInfo #0: 
+    id=18 userId=0 hasTask=true lastActiveTime=3185045
+    baseIntent=Intent { act=android.intent.action.MAIN flg=0x10000000 cmp=com.example.composefixture/.DefaultActivity }
+    baseActivity={com.example.composefixture/com.example.composefixture.DefaultActivity}
+    topActivity={com.example.composefixture/com.example.composefixture.StateActivity}
+    realActivity={com.example.composefixture/com.example.composefixture.DefaultActivity}
+    isExcluded=false activityType=standard windowingMode=fullscreen supportsMultiWindow=true
+    taskDescription { colorBackground=#fffafafa colorPrimary=#fff5f5f5 iconRes=/0 iconBitmap=false resizeMode=RESIZE_MODE_RESIZEABLE_VIA_SDK_VERSION minWidth=-1 minHeight=-1 colorBackgroundFloating=#ffffffff }
+    lastSnapshotData { taskSize=Point(1080, 2424) contentInsets=Rect(0, 142 - 0, 63) bufferSize=Point(864, 1939) }
