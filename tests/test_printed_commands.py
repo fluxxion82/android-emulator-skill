@@ -28,18 +28,24 @@ docstring is not printed by `--help` and is not checked; and error and remedy
 messages are not read: inside a sentence they name a script and a flag as a
 pointer (`keyboard.py --button back`), not as a line to run.
 
-Four places print a whole command for the agent to run next. Each is built by
+Five places print a whole command for the agent to run next. Each is built by
 `common.cli.invocation`, and each is run or read as printed by a test: the
 hint lines of `screen_mapper --hints` (`test_agent_loop_from_output.py` feeds
 each to `navigator`), the `Drill:` line of an ANR summary
 (`test_anr_watcher.py` feeds it to `--get-details`), the `example` of each
-verb in a router's `--json` table, and the recorder's "start one first" line
-(both below). A router that does not know a verb suggests the verb, not a
-command.
+verb in a router's `--json` table, the recorder's "start one first" line
+(both below), and the Gradle log a failed build or a refused artifact points
+at, `build_and_test.py --get-log <id>` with the id filled in
+(`test_build_and_test_verdict.py` and `test_build_and_test_instrumented.py`
+follow it as printed; `test_apk_resolver.py` reads it). That last one is a
+remedy, and the exception to remedies being pointers: it carries the value to
+run it with, so a bare one written as a string is refused below (what that
+reader cannot see is stated on it). A router that does not know a verb suggests the verb, not a command.
 """
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 import shlex
@@ -237,3 +243,95 @@ def test_a_help_line_that_would_not_run_when_installed_is_refused(line, refused)
 def test_a_help_line_that_is_prose_or_a_rooted_command_is_passed(line):
     """The false-refusal control: what help texts ordinarily hold."""
     assert not help_problems("navigator.py", _help_of("navigator.py") + "\n" + line + "\n")
+
+
+# --- a build's handoff, wherever a script writes it --------------------------
+
+# `build_and_test.py --get-log` (or --get-errors, --get-warnings) and a space:
+# the start of a handoff whose id follows. Not after `/`, which a rooted one is.
+_BARE_BUILD_HANDOFF = re.compile(r"(?<![/\w])build_and_test\.py --get-(?:log|errors|warnings) ")
+
+
+def bare_build_handoffs(source: str) -> list[int]:
+    """Lines of ``source`` where a string, outside a docstring, starts a bare build handoff.
+
+    Read from the parse, not the text: a docstring may name the bare form to
+    say why it is not used. Each string constant is read, an f-string's
+    literal parts included, and so is each ``+`` of string constants, joined.
+    What it cannot see, stated: a handoff put together at run time -- the
+    script's name from a variable, through ``%``, ``.format`` or an f-string
+    field -- or from names another module defines. Tests read the command
+    back from the printed remedies, and three of them run it: one exactly as
+    printed, two with ``--json`` added.
+    """
+    tree = ast.parse(source)
+    docstrings = {
+        id(node.body[0].value)
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+        and node.body
+        and isinstance(node.body[0], ast.Expr)
+        and isinstance(node.body[0].value, ast.Constant)
+    }
+
+    def joined(node: ast.AST) -> str | None:
+        """A string constant, or a ``+`` of them, as one string; None for anything else."""
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            left, right = joined(node.left), joined(node.right)
+            if left is not None and right is not None:
+                return left + right
+        return None
+
+    lines = set()
+    for node in ast.walk(tree):
+        if id(node) in docstrings:
+            continue
+        text = joined(node)
+        if text is not None and _BARE_BUILD_HANDOFF.search(text):
+            lines.add(node.lineno)
+    return sorted(lines)
+
+
+_SCRIPT_SOURCES = sorted((SKILL_ROOT / "scripts").rglob("*.py"))
+
+
+@pytest.mark.parametrize(
+    "source", _SCRIPT_SOURCES, ids=[str(p.relative_to(SKILL_ROOT)) for p in _SCRIPT_SOURCES]
+)
+def test_no_script_hands_back_a_bare_build_command(source):
+    """A build id handed back is a line to run, so it is rooted (`cli.invocation`)."""
+    assert not bare_build_handoffs(source.read_text(encoding="utf-8")), source
+
+
+def test_the_handoff_reader_finds_a_bare_one_and_passes_a_rooted_one():
+    """The control for the guard above, on a document made here."""
+    bare = 'def f(i):\n    """`build_and_test.py --get-log ID` would not run."""\n'
+    bare += '    return f"read `build_and_test.py --get-log {i}`."\n'
+    joined = 'Z = "read `build_and_test.py " + "--get-log " + "b`"\n'
+    rooted = 'X = \'`python3 "$SKILL_DIR/scripts/build_and_test.py" --get-log \' + "b"\n'
+    unquoted = 'W = "python3 $SKILL_DIR/scripts/build_and_test.py --get-log b"\n'
+    pointer = 'Y = "see `build_and_test.py --list-builds`"\n'
+    assert "`build_and_test.py --get-log {i}`" in bare, "the control must hold the bare form"
+    assert "build_and_test.py --get-log " not in joined, "only the join may hold it"
+
+    assert bare_build_handoffs(bare) == [3], "found in the f-string, not in the docstring"
+    assert bare_build_handoffs(joined) == [1], "found in a + of constants"
+    assert bare_build_handoffs(rooted + unquoted + pointer) == []
+
+
+def test_printed_command_refuses_a_bare_command_beside_the_rooted_one():
+    """The helper the remedy tests follow commands through, on remedies made here."""
+    from fake_toolchain import printed_command
+
+    from common import cli
+
+    rooted = cli.invocation("build_and_test.py", "--get-log", "build-1")
+    alone = f"Rerun with --clean. The Gradle log: `{rooted}`."
+    beside = f"{alone} Or `build_and_test.py --get-log build-1`."
+    assert "`build_and_test.py --get-log" in beside, "the control must hold the bare form"
+
+    assert printed_command(alone, "build_and_test.py") == ["--get-log", "build-1"]
+    with pytest.raises(AssertionError, match=r"a bare build_and_test\.py command"):
+        printed_command(beside, "build_and_test.py")

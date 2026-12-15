@@ -671,6 +671,8 @@ LOOP_TEST_BASELINE = (
     ("build_and_test.py", ("--get-errors",)),
     ("build_and_test.py", ("--get-errors",)),
     ("build_and_test.py", ("--project",)),
+    ("build_and_test.py", ("--project",)),
+    ("build_and_test.py", ("--project",)),
     ("navigator.py", ()),
     ("navigator.py", ()),
     ("navigator.py", ()),

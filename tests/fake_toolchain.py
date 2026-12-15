@@ -70,6 +70,8 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
+import shlex
 import shutil
 import signal
 import struct
@@ -593,6 +595,27 @@ class FakeToolchain:
 # fake contradicts itself. Both answers are the RECORDED ones (package_list_uid,
 # ps_pid_uid), with only the package name or the pid substituted -- derivation
 # by substitution, as the fixture policy allows.
+
+
+def printed_command(text: str, script: str) -> list[str]:
+    """The arguments of the one ``script`` command ``text`` hands the agent, rooted as SKILL.md roots it.
+
+    Found as the line an agent copies: backquoted, ``python3
+    "$SKILL_DIR/scripts/<script>" ...``, split as a shell splits it. A bare
+    ``<script> ...`` is not found -- from a project directory, where an
+    installed skill is used, it is a file-not-found -- and one beside the
+    rooted command fails. What a test then runs is these arguments, with the
+    test's interpreter and this checkout's copy of the script: the rooted
+    prefix is checked, not executed.
+    """
+    rooted = f'python3 "$SKILL_DIR/scripts/{script}" '
+    found = [command for command in re.findall(r"`([^`]*)`", text) if command.startswith(rooted)]
+    assert len(found) == 1, f"not one rooted {script} command in: {text!r}"
+    bare = re.search(rf"(?<![\w/]){re.escape(script)} --", text)
+    assert bare is None, f"a bare {script} command beside the rooted one: {text!r}"
+    words = shlex.split(found[0])
+    assert words[:2] == ["python3", f"$SKILL_DIR/scripts/{script}"], words
+    return words[2:]
 
 
 def recorded_package_listing(recorded, package: str) -> str:

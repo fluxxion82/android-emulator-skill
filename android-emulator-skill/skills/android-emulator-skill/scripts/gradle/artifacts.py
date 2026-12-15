@@ -47,7 +47,9 @@ From the project's directory down, a path is read only where following its
 links changes nothing: the build directory as Gradle prints it, inside the
 project, and below it the pointer, the metadata and the APK, each with its
 ``..`` folded. One that a link takes anywhere else is refused, whether or not
-that is outside the build directory. Gradle prints a build directory as it is
+that is outside the build directory, and so is one the file system cannot open
+as spelled (``a/../`` folds away an ``a`` that is a file, or missing; a ``/``
+after a file's name stops it). Gradle prints a build directory as it is
 configured, a link not followed, and AGP writes the pointer's path from that
 spelling (both seen by hand); read from where the link leads, the same path
 can name what an earlier build left. And where the two readings of ``..``
@@ -311,6 +313,10 @@ class ArtifactRefusal(Exception):  # noqa: N818 -- reads as a refusal at the cal
         module: The module asked for, or None when ``--module`` was not passed.
         searched: Where it looked.
         candidates: What it found and would not choose among.
+        run: The Gradle run whose log it read, when that was not the build's
+            own: the second run ``BuildRunner.resolve_apk`` made (a
+            ``BuildResult``), set by it -- so a caller keeps that run's log,
+            errors and timeout beside the build's. None otherwise.
     """
 
     def __init__(
@@ -333,6 +339,7 @@ class ArtifactRefusal(Exception):  # noqa: N818 -- reads as a refusal at the cal
         self.module = module
         self.searched = list(searched)
         self.candidates = list(candidates)
+        self.run: object | None = None
 
     def failure(self, build_id: str | None) -> cli.Failure:
         """The refusal as the shared failure, naming the stage and the build.
@@ -353,7 +360,8 @@ class ArtifactRefusal(Exception):  # noqa: N818 -- reads as a refusal at the cal
         )
         remedy = self.remedy
         if build_id:
-            remedy = f"{remedy} The Gradle log: `build_and_test.py --get-log {build_id}`."
+            log = cli.invocation("build_and_test.py", "--get-log", build_id)
+            remedy = f"{remedy} The Gradle log: `{log}`."
         details = {
             "stage": STAGE,
             "build_id": build_id,
@@ -449,6 +457,9 @@ class ApkRequest:
 
         if not ours:
             self._refuse_unpackaged(tasks, named, wanted, searched)
+        # Every later match (pointer task, question, banner, a second run) is
+        # against the one chosen here, so no lossy name is chosen.
+        self._refuse_lossy(ours, searched)
 
         paths = sorted({task.path for task in ours})
         modules = sorted({task.module for task in ours})
@@ -508,6 +519,7 @@ class ApkRequest:
             expected = f"{self.module}:{expected}"
         if named:
             # Only with --module: the variant was packaged, in other modules.
+            self._refuse_lossy(named, searched)
             elsewhere = sorted({task.path for task in named})
             self.refuse(
                 "unverified_provenance",
@@ -520,13 +532,15 @@ class ApkRequest:
         # `assembleDebug` in a flavored project packages each flavor's variant
         # and none called debug (recorded: assemble_flavored_debug).
         suffix = wanted.removeprefix("package")
-        flavored = {
-            task.path: _packaged_variant(task.name)
+        flavors = [
+            task
             for task in tasks
             if self.module in (None, task.module)
             and task.name.startswith("package")
             and task.name.casefold().endswith(suffix)
-        }
+        ]
+        self._refuse_lossy(flavors, searched)
+        flavored = {task.path: _packaged_variant(task.name) for task in flavors}
         if flavored:
             listed = sorted(flavored)
             passes = " or ".join(
@@ -550,6 +564,26 @@ class ApkRequest:
             "prints none, as under org.gradle.logging.level=quiet, cannot be verified.",
             searched=searched,
         )
+
+    def _refuse_lossy(self, tasks: list[TaskLine], searched: list[str]) -> None:
+        """Refuse when a task the request would be matched to has a name that did not decode.
+
+        The build's log is decoded with replacement, so a stray byte cannot
+        lose the run; two modules' or flavors' names can then read the same,
+        and a name offered as ``--module`` or ``--variant`` would not match
+        the next build's.
+        """
+        lossy = sorted({task.path for task in tasks if "\ufffd" in task.path})
+        if lossy:
+            self.refuse(
+                "unverified_provenance",
+                f"the build's log names {', '.join(lossy)}, part of which could not be "
+                "decoded (U+FFFD stands in for it), so which task packaged variant "
+                f"{self.variant} is not known",
+                "Run Gradle with an encoding this process reads (UTF-8), or install the APK "
+                "yourself with `adb install`.",
+                searched=searched,
+            )
 
     def resolve(self, log: str, project_dir: Path) -> ResolvedApk:
         """The APK the build that printed ``log`` produced for this request.
@@ -585,8 +619,9 @@ class ApkRequest:
                 "with `adb install`.",
                 searched=searched,
             )
+        listing = self._listing(pointer, searched)
         metadata = self._inside(
-            pointer.parent / self._listing(pointer, searched),
+            pointer.parent / listing,
             build_dir,
             f"the {METADATA_NAME} that {pointer} names",
             searched,
@@ -606,6 +641,9 @@ class ApkRequest:
                 "Rerun the build with --clean.",
                 searched=searched,
             )
+        self._opens_as_spelled(
+            pointer.parent, listing, "no_metadata", f"{pointer} names {listing!r}", searched
+        )
 
         document = self._read(metadata, searched)
         element = self._element(document, metadata, task, searched)
@@ -624,6 +662,13 @@ class ApkRequest:
                 "Rerun the build with --clean.",
                 searched=searched,
             )
+        self._opens_as_spelled(
+            metadata.parent,
+            output_file,
+            "missing_apk",
+            f"{metadata} names {output_file!r} as its APK",
+            searched,
+        )
         return ResolvedApk(
             apk=apk,
             application_id=document["applicationId"],
@@ -724,6 +769,18 @@ class ApkRequest:
                 "yourself with `adb install`.",
                 searched=searched,
             )
+        if "\ufffd" in answer:
+            # The build's log is decoded with replacement, so a stray byte
+            # cannot lose the run; a path holding one is not the directory.
+            self.refuse(
+                "unsupported_build_directory",
+                f"module {module} builds in {answer!r}: part of it could not be decoded "
+                "from the build's log (U+FFFD stands in for it), so it does not name the "
+                "directory Gradle meant",
+                "Run Gradle with an encoding this process reads (UTF-8), or install the APK "
+                "yourself with `adb install`.",
+                searched=searched,
+            )
         try:
             root = project_dir.resolve()
             printed = Path(os.path.normpath(root / answer))
@@ -753,6 +810,22 @@ class ApkRequest:
                 "another file when read from the second",
                 "Build in a directory no link is on the way to, or install the APK "
                 "yourself with `adb install`.",
+                searched=[*searched, str(build_dir)],
+            )
+        # And as spelled, as written: `missing/../build` folds to a build
+        # directory the file system does not reach by that spelling, and a
+        # `Path` drops `/.`. `os.path` answers False where `Path` would raise
+        # (a name too long, a directory this user cannot search).
+        spelling = os.path.join(root, answer)  # noqa: PTH118 -- a Path drops `/.`
+        folded = os.path.isdir(build_dir)  # noqa: PTH112 -- False where is_dir raises
+        reached = os.path.isdir(spelling)  # noqa: PTH112 -- a Path drops `/.`
+        if folded and not reached:
+            self.refuse(
+                "unsupported_build_directory",
+                f"module {module} builds in {answer!r}, which folds to {build_dir} but "
+                "cannot be opened as spelled: a name before a `..` in it is not a "
+                "directory, or the path is too long to open",
+                "Install the APK yourself with `adb install`.",
                 searched=[*searched, str(build_dir)],
             )
         return build_dir
@@ -835,6 +908,29 @@ class ApkRequest:
             )
         return plain
 
+    def _opens_as_spelled(
+        self, base: Path, spelled: str, reason: str, named: str, searched: list[str]
+    ) -> None:
+        """Refuse a file reached by folding a path that its own spelling does not reach.
+
+        ``a/../x`` folds to ``x`` whatever ``a`` is; the file system goes into
+        ``a`` first, and a file or a missing ``a`` stops it there. A trailing
+        ``/`` or ``/.`` after a file's name stops it too. Asked through
+        ``os.path`` on the text as written, since a ``Path`` drops a trailing
+        ``/`` and ``/.``, and once the folded path is known to be a file, so
+        what it refuses is the spelling (derived in review; not seen from AGP).
+        """
+        spelling = os.path.join(base, spelled)  # noqa: PTH118 -- a Path drops a trailing / and /.
+        if not os.path.isfile(spelling):  # noqa: PTH113 -- so does Path.is_file
+            self.refuse(
+                reason,
+                f"{named}, which folds to a file but cannot be opened as spelled: a name "
+                "before a `..` in it is not a directory, a `/` follows the file's name, or "
+                "the path is too long to open",
+                "Rerun the build with --clean.",
+                searched=searched,
+            )
+
     def _is_file(self, path: Path, reason: str, searched: list[str]) -> bool:
         """Whether ``path`` is a file; one that cannot be examined is refused, not raised."""
         try:
@@ -862,7 +958,7 @@ class ApkRequest:
 
         try:
             document = json.loads(metadata.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, RecursionError) as error:
             unsupported(f"could not be read as JSON ({error})")
         if not isinstance(document, dict):
             unsupported("is not a JSON object")

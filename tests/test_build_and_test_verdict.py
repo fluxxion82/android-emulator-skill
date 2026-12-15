@@ -12,12 +12,11 @@ through ``recorded_gradle`` (tests/fake_toolchain.py).
 from __future__ import annotations
 
 import json
-import re
 import subprocess
 from pathlib import Path
 
 import pytest
-from fake_toolchain import FakeToolchain, Rule, assert_refusal
+from fake_toolchain import FakeToolchain, Rule, assert_refusal, printed_command
 
 
 @pytest.fixture
@@ -96,13 +95,18 @@ def test_the_remedy_leads_to_this_runs_log(toolchain, tmp_path, recorded_gradle)
     refused = toolchain.run("build_and_test.py", "--project", str(project), "--test", "--json")
     payload = assert_refusal(refused, json_mode=True, naming=("no test results",), status=1)
 
-    match = re.search(r"--get-log (build-[\w-]+)", payload["remedy"])
-    assert match, f"the remedy names no build to read: {payload['remedy']!r}"
-    followed = toolchain.run("build_and_test.py", "--get-log", match.group(1), "--json")
+    printed = printed_command(payload["remedy"], "build_and_test.py")
+    assert printed[0] == "--get-log", printed
+    followed = toolchain.run("build_and_test.py", *printed, "--json", cwd=project)
+    # And as printed, nothing added: the text an agent gets back.
+    as_printed = toolchain.run("build_and_test.py", *printed, cwd=project)
 
     assert followed.returncode == 0, followed.stderr
     log = json.loads(followed.stdout)["log"]
     assert log.strip() == recorded_gradle("gradle_build_successful").strip()
+    assert as_printed.returncode == 0, as_printed.stderr
+    last = recorded_gradle("gradle_build_successful").strip().splitlines()[-1]
+    assert last in as_printed.stdout, as_printed.stdout
 
 
 def test_a_failed_gradle_run_with_no_results_is_reported_as_a_build_failure(
@@ -151,6 +155,10 @@ def test_a_gradle_without_rerun_is_refused_by_name(json_mode, toolchain, tmp_pat
     if payload is not None:
         assert "--rerun" in payload["error"], payload
         assert "wrapper" in payload["remedy"], payload
+    # The log the remedy points at, followed as printed, from the project.
+    printed = printed_command(payload["remedy"] if payload else result.stderr, "build_and_test.py")
+    followed = toolchain.run("build_and_test.py", *printed, "--json", cwd=project)
+    assert "--rerun" in json.loads(followed.stdout)["log"], followed.stdout
 
 
 X7_MODES = {"text": (), "verbose": ("--verbose",), "json": ("--json",)}
@@ -342,6 +350,6 @@ def test_gradle_timeout_names_its_mode_and_preserves_the_partial_log(
     assert "error" in payload, payload
     assert "timed out" in payload["error"].lower()
     assert timeout_variable in payload["remedy"]
-    match = re.search(r"--get-log (build-[\w-]+)", payload["remedy"])
-    assert match, payload["remedy"]
-    assert partial.strip() in cache.get_log(match.group(1))
+    flag, build_id = printed_command(payload["remedy"], "build_and_test.py")
+    assert flag == "--get-log"
+    assert partial.strip() in cache.get_log(build_id)

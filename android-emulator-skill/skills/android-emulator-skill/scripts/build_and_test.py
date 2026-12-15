@@ -48,6 +48,16 @@ from gradle import BuildResultCache, BuildRunner, OutputFormatter
 BUILD_JSON_CAP = env_int("ANDROID_EMU_BUILD_JSON_CAP", 50)
 
 
+def _get_log(build_id: str) -> str:
+    """The command that prints a cached build's log, as a line to run from anywhere.
+
+    Rooted (``common.cli.invocation``): a bare ``build_and_test.py --get-log``
+    is a file-not-found from a project directory, where an installed skill is
+    used.
+    """
+    return cli.invocation("build_and_test.py", "--get-log", build_id)
+
+
 def _print_get_errors(payload: dict, as_json: bool) -> int:
     """Print cached errors for a build ID."""
     errors = payload.get("errors", [])
@@ -200,7 +210,7 @@ def _refuse_no_results(args: argparse.Namespace, result, build_id: str) -> None:
 
     Cached first, so the remedy can point at the log that says why.
     """
-    log = f"read the Gradle log with `build_and_test.py --get-log {build_id}`."
+    log = f"read the Gradle log with `{_get_log(build_id)}`."
     if not args.instrumented:
         # Gradle exited 0 and this run wrote no test result. Reporting it the
         # usual way read "0 tests, 0 failed" -- a pass no test produced (N6).
@@ -375,7 +385,7 @@ Examples:
             f"Gradle timed out after {result.timeout_seconds}s; the partial log is cached as "
             f"{build_id}",
             f"Raise {timeout_variable} or check the build for a stuck Gradle task; "
-            f"read the partial log with `build_and_test.py --get-log {build_id}`.",
+            f"read the partial log with `{_get_log(build_id)}`.",
         )
 
     if result.rerun_unsupported:
@@ -387,7 +397,7 @@ Examples:
             "this project's wrapper is older",
             "Upgrade the wrapper (`./gradlew wrapper --gradle-version <7.6 or later>`), "
             f"or run {result.tasks[0]} yourself with ./gradlew; the Gradle log: "
-            f"`build_and_test.py --get-log {build_id}`.",
+            f"`{_get_log(build_id)}`.",
         )
 
     missing = result.missing_device
@@ -396,7 +406,7 @@ Examples:
         # (exit 3), not a failing build.
         remedy = (
             "Check the device is attached (`adb devices`) and rerun; the Gradle log: "
-            f"`build_and_test.py --get-log {build_id}`."
+            f"`{_get_log(build_id)}`."
         )
         raise DeviceNotFoundError(
             f"Device {missing!r} was not found when Gradle ran {result.tasks[0]}: AGP said "

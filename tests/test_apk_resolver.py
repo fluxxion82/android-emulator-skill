@@ -33,6 +33,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from fake_toolchain import printed_command
 
 import gradle.builder as builder_mod
 from common import cli
@@ -291,6 +292,19 @@ def test_a_flavored_variant_has_its_own_packaging_task_however_it_is_cased(
     task = ApkRequest(variant=variant).packaging_task(_log("flavored", recorded_gradle))
 
     assert task.path == ":app:packageProDebug"
+
+
+def test_a_flavor_that_could_not_be_decoded_is_not_offered_as_a_variant(recorded_gradle):
+    """A suggested `--variant` must be one the next build can be matched by."""
+    log = _log("flavored", recorded_gradle)
+    lossy = _edited(log, "> Task :app:packageFreeDebug\n", "> Task :app:packageFr\ufffdeDebug\n")
+
+    refusal = _refused(
+        "unverified_provenance", lambda: ApkRequest(variant="debug").packaging_task(lossy)
+    )
+
+    assert "could not be decoded" in str(refusal)
+    assert "\ufffd" not in refusal.remedy
 
 
 @pytest.mark.parametrize("outcome", ["NO-SOURCE", "SKIPPED", "FAILED", "FROM-CACHE"])
@@ -1055,6 +1069,151 @@ def test_an_apk_that_is_a_link_out_of_the_build_directory_is_refused(project, re
     _refused("path_outside_build_directory", lambda: request.resolve(log, project))
 
 
+# A `..` folds away whatever is before it, so `redirect.txt/../x` and
+# `nothere/../x` fold to `x`: a file that exists, named by a spelling the file
+# system cannot open (a file is no directory; a missing one has no parent to
+# return to). A `/` or `/.` after a file's name stops it too, and a `Path`
+# drops both. Not seen from AGP -- derived in review -- and each spelling is
+# edited into the recorded value. The recorded pointer's own four `..` through
+# real directories are the control: every located resolution above reads them.
+_UNTRAVERSABLE = {
+    "a file before ..": lambda value, file: f"{file}/../{value}",
+    "nothing before ..": lambda value, file: f"nothere/../{value}",
+    "a trailing /": lambda value, file: f"{value}/",
+    "a trailing /.": lambda value, file: f"{value}/.",
+}
+
+
+@pytest.mark.parametrize("spelling", sorted(_UNTRAVERSABLE))
+def test_a_metadata_path_the_file_system_cannot_open_as_spelled_is_refused(
+    spelling, project, recorded_gradle
+):
+    request, log = _debug(project, recorded_gradle)
+    pointer = _files(project)["pointer"]
+    text = pointer.read_text(encoding="utf-8")
+    (value,) = [line[len("listingFile=") :] for line in text.split("\n") if "listingFile=" in line]
+    spelled = _UNTRAVERSABLE[spelling](value, pointer.name)
+    pointer.write_text(_edited(text, value, spelled), encoding="utf-8")
+    folded = _files(project)["metadata"]
+    assert folded.is_file(), "the folded path must be the real metadata for this to mean anything"
+
+    refusal = _refused("no_metadata", lambda: request.resolve(log, project))
+
+    assert repr(spelled) in str(refusal)
+
+
+@pytest.mark.parametrize("spelling", sorted(_UNTRAVERSABLE))
+def test_an_apk_path_the_file_system_cannot_open_as_spelled_is_refused(
+    spelling, project, recorded_gradle
+):
+    request, log = _debug(project, recorded_gradle)
+    metadata = _files(project)["metadata"]
+    spelled = []
+
+    def spell(document):
+        (element,) = document["elements"]
+        element["outputFile"] = _UNTRAVERSABLE[spelling](element["outputFile"], metadata.name)
+        spelled.append(element["outputFile"])
+
+    _rewrite(metadata, spell)
+    assert _files(project)["apk"].is_file()
+
+    refusal = _refused("missing_apk", lambda: request.resolve(log, project))
+
+    assert repr(spelled[0]) in str(refusal)
+
+
+# Each folds to the real build directory; none reaches it as spelled. A name
+# longer than any file system takes fails as ENAMETOOLONG, which `Path.is_dir`
+# raises rather than answers; and `Path` drops `/.`, so a spelling longer than
+# PATH_MAX (4096 on Linux, 1024 on macOS) reads as the short one through it.
+_UNREACHED_BUILD_DIRS = {
+    "nothing before ..": "app/nothere/../build",
+    "a name too long before ..": "app/" + "x" * 1100 + "/../build",
+    "a path too long": "app/build" + "/." * 2100,
+}
+
+
+@pytest.mark.parametrize("spelling", sorted(_UNREACHED_BUILD_DIRS))
+def test_a_build_directory_the_file_system_cannot_open_as_spelled_is_refused(
+    spelling, project, recorded_gradle
+):
+    """Gradle's answer, edited to fold to the real build directory."""
+    request, log = _debug(project, recorded_gradle)
+    answer = f"buildDir: {project}/app/build"
+    spelled = f"{project}/{_UNREACHED_BUILD_DIRS[spelling]}"
+    edited = _edited(log, answer, f"buildDir: {spelled}")
+    assert (project / "app" / "build").is_dir()
+
+    refusal = _refused("unsupported_build_directory", lambda: request.resolve(edited, project))
+
+    assert repr(spelled) in str(refusal)
+
+
+# `:caf\xe9` and `:caf\xf1` are two modules; a log decoded with replacement
+# prints both as `:caf\ufffd`, so the packaging task, the pointer task and the
+# question's answer would match by a name neither has. Here every `:app` in
+# the recorded log reads so, as one module's bytes and another's would.
+_LOSSY_MODULE = ":caf\ufffd"
+
+
+def test_a_packaging_task_whose_module_could_not_be_decoded_is_refused(project, recorded_gradle):
+    request, log = _debug(project, recorded_gradle)
+    lossy = log.replace(":app", _LOSSY_MODULE)
+    assert f"> Task {_LOSSY_MODULE}:packageDebug" in lossy
+    assert (
+        f"Project '{_LOSSY_MODULE}'" in lossy
+    ), "the banner reads the same, so only the name refuses"
+
+    refusal = _refused("unverified_provenance", lambda: request.resolve(lossy, project))
+
+    assert "could not be decoded" in str(refusal)
+
+
+def test_a_module_that_could_not_be_decoded_is_not_asked_where_it_builds(
+    project, monkeypatch, recorded_gradle
+):
+    """No second run is made for a module named by a replacement character."""
+    _materialize(project, "debug", recorded_gradle)
+    started = _gradle(
+        monkeypatch, project, recorded_gradle(UNLOCATED["debug"]).replace(":app", _LOSSY_MODULE)
+    )
+    runner = BuildRunner(str(project), variant="debug")
+
+    refusal = _refused("unverified_provenance", lambda: runner.resolve_apk(runner.build()))
+
+    assert len(started) == 1, started
+    assert refusal.run is None
+
+
+def test_a_build_directory_printed_in_another_encoding_is_refused(project, recorded_gradle):
+    """A byte the log could not be decoded by reads as U+FFFD, so the name is not the directory's.
+
+    The build's log is decoded with replacement so a stray byte cannot lose the
+    run; the path in it is then not trusted. A directory of that decoded name
+    exists here, so nothing but the replacement character refuses it.
+    """
+    request, log = _debug(project, recorded_gradle)
+    answer = f"buildDir: {project}/app/build"
+    decoded = project / "app" / "b\ufffdild"
+    decoded.mkdir()
+    edited = _edited(log, answer, f"buildDir: {decoded}")
+
+    refusal = _refused("unsupported_build_directory", lambda: request.resolve(edited, project))
+
+    assert "could not be decoded" in str(refusal)
+
+
+def test_metadata_nested_past_what_the_json_reader_can_read_is_a_refusal(project, recorded_gradle):
+    """Not AGP's output: a damaged file. Its RecursionError escaped the typed refusal."""
+    request, log = _debug(project, recorded_gradle)
+    _files(project)["metadata"].write_text("[" * 100_000 + "]" * 100_000, encoding="utf-8")
+
+    refusal = _refused("unsupported_metadata", lambda: request.resolve(log, project))
+
+    assert "JSON" in str(refusal)
+
+
 @pytest.mark.parametrize("linked", ["pointer", "metadata", "apk"])
 def test_a_link_below_the_build_directory_is_refused_though_it_stays_inside(
     linked, project, recorded_gradle
@@ -1172,7 +1331,7 @@ def test_a_refusal_carries_the_stage_the_build_the_request_where_it_looked_and_w
         assert said in text, f"{said!r} is not in the refusal's text: {text}"
     assert ("module :app" in text) is (module is not None)
     assert ("no --module" in text) is (module is None)
-    assert f"--get-log {BUILD_ID}" in failure.remedy
+    assert printed_command(failure.remedy, "build_and_test.py") == ["--get-log", BUILD_ID]
     assert failure.details == {
         "stage": "artifact",
         "build_id": BUILD_ID,
@@ -1259,14 +1418,17 @@ def test_a_located_build_resolves_to_its_apk_from_its_own_log(
     started = _gradle(monkeypatch, project, _log("debug", recorded_gradle, project))
     runner = BuildRunner(str(project), module="app", variant="debug")
 
-    resolved = runner.resolve_apk(runner.build(locate=True))
+    built = runner.build(locate=True)
+    located = runner.resolve_apk(built)
+    resolved = located.apk
 
     assert resolved.apk == project / OUTPUTS / "debug" / "app-debug.apk"
     assert resolved.application_id == PACKAGE
     assert resolved.module == ":app"
     assert (resolved.reused, resolved.rerun) == (False, False)
-    # One invocation: the build's own.
+    # One invocation: the build's own, and it is the run handed back.
     assert started == [[":app:assembleDebug", *QUESTION]]
+    assert located.run is built
 
 
 @pytest.mark.parametrize("first", ["debug", "rerun"])
@@ -1287,14 +1449,23 @@ def test_without_a_module_the_log_names_it_and_the_same_task_is_run_again_with_t
         _log("rerun", recorded_gradle, project),
     )
     runner = BuildRunner(str(project), variant="debug")
+    built = runner.build(locate=True)
 
-    resolved = runner.resolve_apk(runner.build(locate=True))
+    located = runner.resolve_apk(built)
+    resolved = located.apk
 
     assert started == [["assembleDebug"], ["assembleDebug", *QUESTION]]
     assert resolved.apk == project / OUTPUTS / "debug" / "app-debug.apk"
     assert resolved.module == ":app"
     assert resolved.packaging_task == ":app:packageDebug"
     assert (resolved.reused, resolved.rerun) == (True, True)
+    # The second run is handed back whole, so its log can be kept beside the
+    # first's: the APK is its, and a build id holding only the first run's
+    # log would show another invocation's account.
+    assert located.run is not built
+    assert located.run.stdout == _log("rerun", recorded_gradle, project)
+    assert located.run.tasks == ["assembleDebug", *QUESTION]
+    assert located.run.success is True
 
 
 def test_a_second_run_that_builds_elsewhere_is_the_build_whose_apk_is_returned(
@@ -1314,8 +1485,10 @@ def test_a_second_run_that_builds_elsewhere_is_the_build_whose_apk_is_returned(
     _gradle(monkeypatch, project, first, _log("moved", recorded_gradle, project))
     runner = BuildRunner(str(project), variant="debug")
 
-    resolved = runner.resolve_apk(runner.build())
+    located = runner.resolve_apk(runner.build())
+    resolved = located.apk
 
+    assert located.run.stdout == _log("moved", recorded_gradle, project)
     assert resolved.build_dir == project / "app" / "out"
     assert resolved.apk.is_relative_to(project / "app" / "out")
     assert (resolved.reused, resolved.rerun) == (False, True)
@@ -1333,7 +1506,7 @@ def test_a_build_made_without_the_question_is_asked_once_its_log_is_read(
     )
     runner = BuildRunner(str(project), module=":app", variant="debug")
 
-    resolved = runner.resolve_apk(runner.build())
+    resolved = runner.resolve_apk(runner.build()).apk
 
     assert started == [[":app:assembleDebug"], [":app:assembleDebug", *QUESTION]]
     assert resolved.apk.name == "app-debug.apk"
@@ -1356,6 +1529,8 @@ def test_the_run_that_answers_must_itself_stand_behind_the_apk(
     refusal = _refused("unverified_provenance", lambda: runner.resolve_apk(runner.build()))
 
     assert "packageDebug" in str(refusal)
+    # The run whose log refused is handed back with the refusal.
+    assert refusal.run.stdout == _log("release", recorded_gradle, project)
 
 
 def test_a_question_gradle_fails_to_answer_is_an_artifact_refusal(
@@ -1376,6 +1551,11 @@ def test_a_question_gradle_fails_to_answer_is_an_artifact_refusal(
     assert "assembleDebug :app:properties --property buildDir" in str(refusal)
     assert refusal.variant == "debug"
     assert refusal.module is None
+    # Reduced to a reason before; now the failing run itself, so its errors
+    # can be cached and read back (`--get-errors`) instead of lost.
+    assert refusal.run.stdout == recorded_gradle("gradle_kotlin_compile_error")
+    assert refusal.run.returncode == 1
+    assert refusal.run.errors
 
 
 def test_a_question_gradle_does_not_answer_in_time_is_an_artifact_refusal(
@@ -1393,6 +1573,34 @@ def test_a_question_gradle_does_not_answer_in_time_is_an_artifact_refusal(
     refusal = _refused("unknown_build_directory", lambda: runner.resolve_apk(runner.build()))
 
     assert f"timed out after {builder_mod.BUILD_TIMEOUT}s" in str(refusal)
+    assert refusal.run.timed_out is True
+
+
+def test_a_second_run_cut_off_inside_a_character_is_still_handed_back(
+    project, monkeypatch, recorded_gradle
+):
+    """A timeout's output is raw bytes, and can end part-way through a character.
+
+    The recorded log's first lines, then the first byte of a two-byte UTF-8
+    character: decoded strictly, that raised before the run existed, and the
+    second run's log was lost with it.
+    """
+    _materialize(project, "debug", recorded_gradle)
+    prefix = "".join(recorded_gradle(UNLOCATED["debug"]).splitlines(keepends=True)[:5])
+    # Printed with CRLF, as on Windows: text mode reads either as `\n`.
+    cut = prefix.replace("\n", "\r\n").encode("utf-8") + "\u00e9".encode("utf-8")[:1]
+    _gradle(
+        monkeypatch,
+        project,
+        recorded_gradle(UNLOCATED["debug"]),
+        subprocess.TimeoutExpired(["gradlew"], builder_mod.BUILD_TIMEOUT, output=cut, stderr=b""),
+    )
+    runner = BuildRunner(str(project), variant="debug")
+
+    refusal = _refused("unknown_build_directory", lambda: runner.resolve_apk(runner.build()))
+
+    assert refusal.run.timed_out is True
+    assert refusal.run.stdout.startswith(prefix), refusal.run.stdout
 
 
 def test_a_question_gradle_cannot_be_started_for_is_an_artifact_refusal(
@@ -1411,6 +1619,7 @@ def test_a_question_gradle_cannot_be_started_for_is_an_artifact_refusal(
 
     assert "could not start" in str(refusal)
     assert "Exec format error" in str(refusal)
+    assert refusal.run is None
 
 
 def test_a_failed_build_s_output_is_never_resolved(project, monkeypatch, recorded_gradle):
@@ -1439,3 +1648,4 @@ def test_gradle_is_not_run_again_when_the_log_already_refuses(
     assert started == [["assembleDebug"]]
     assert refusal.variant == "debug"
     assert refusal.module is None
+    assert refusal.run is None
