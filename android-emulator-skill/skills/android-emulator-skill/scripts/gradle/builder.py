@@ -16,6 +16,7 @@ Timeouts are tunable via the ANDROID_EMU_ prefix:
 
 import contextlib
 import dataclasses
+import locale
 import os
 import re
 import shlex
@@ -27,6 +28,7 @@ from common.env_config import env_int
 
 from .artifacts import (
     ApkRequest,
+    ArtifactRefusal,
     ResolvedApk,
     build_dir_question,
     is_located,
@@ -96,6 +98,19 @@ def _gradle_query(command: list[str], cwd: Path, timeout: int) -> subprocess.Com
         check=False,
         timeout=timeout,
     )
+
+
+def _decoded(output: bytes | str | None) -> str:
+    """What a timed-out Gradle printed, as text, decoded as the text-mode run decodes.
+
+    A timeout can cut output inside a character; that one byte is replaced
+    rather than losing the run's log to a ``UnicodeDecodeError``. Line ends
+    are read as text mode reads them: ``\r\n`` and ``\r`` are ``\n``.
+    """
+    if isinstance(output, bytes):
+        text = output.decode(locale.getpreferredencoding(False), errors="replace")
+        return text.replace("\r\n", "\n").replace("\r", "\n")
+    return output or ""
 
 
 class BuildResult:
@@ -216,6 +231,21 @@ class BuildResult:
         return None
 
 
+@dataclasses.dataclass(frozen=True)
+class LocatedApk:
+    """An APK a build produced, with the Gradle run whose own log it was read from.
+
+    Attributes:
+        apk: The APK and the applicationId it installs as.
+        run: That run: the build :meth:`BuildRunner.resolve_apk` was given,
+            or the second run it made (``apk.rerun``). A caller keeping the
+            build's log keeps this one too: the APK is this run's.
+    """
+
+    apk: ResolvedApk
+    run: BuildResult
+
+
 class BuildRunner:
     """
     Execute Gradle build/test tasks via the project's gradlew wrapper.
@@ -242,9 +272,20 @@ class BuildRunner:
         Raises:
             ValueError: If the project directory or gradlew wrapper is missing.
         """
-        self.project_dir = Path(project_dir)
-        if not self.project_dir.exists():
+        # One absolute root, made once: the wrapper is run with the project as
+        # its working directory, so a relative path was applied twice --
+        # `--project .` ran `gradlew` by PATH lookup and `--project proj` looked
+        # for proj/proj/gradlew, before Gradle started. Its links followed, as
+        # Gradle prints the project's own directory. The spelling is asked
+        # first, as written: resolving folds `..` whatever is before it, a
+        # `Path` drops `/.`, and `proj/gradlew/..` is no directory the file
+        # system reaches.
+        if not os.path.isdir(project_dir):  # noqa: PTH112 -- a Path drops `/.`
             raise ValueError(f"Project directory not found: {project_dir}")
+        try:
+            self.project_dir = Path(project_dir).resolve(strict=True)
+        except (OSError, RuntimeError):
+            raise ValueError(f"Project directory not found: {project_dir}") from None
 
         self.gradlew = self.project_dir / "gradlew"
         if not self.gradlew.exists():
@@ -319,7 +360,7 @@ class BuildRunner:
             tasks += build_dir_question(module)
         return self._run(tasks, clean=clean, timeout=BUILD_TIMEOUT)
 
-    def resolve_apk(self, result: BuildResult) -> ResolvedApk:
+    def resolve_apk(self, result: BuildResult) -> LocatedApk:
         """The APK the build ``result`` produced, and the applicationId it installs as.
 
         Read from one Gradle invocation's own account (:mod:`gradle.artifacts`):
@@ -346,11 +387,14 @@ class BuildRunner:
             result: What :meth:`build` returned.
 
         Returns:
-            The one verified APK; ``rerun`` says whether it took a second run.
+            The one verified APK, and the run it was read from: ``result``
+            itself, or the second run (``rerun`` says which).
 
         Raises:
             ArtifactRefusal: The build did not succeed, or no supported,
-                verified APK can be selected; nothing is guessed among.
+                verified APK can be selected; nothing is guessed among. One
+                raised after a second run carries it as ``run``, failed or
+                timed out or answered, so its output is not lost.
         """
         request = ApkRequest(variant=self.variant, module=self._module_path())
         if result.returncode != 0:
@@ -362,6 +406,7 @@ class BuildRunner:
         log = result.stdout
         module = request.packaging_task(log).module
         rerun = not is_located(log, module)
+        located = result
         if rerun:
             tasks = [self._task_name("assemble"), *build_dir_question(module)]
             asking = f"asking Gradle where module {module} builds (`{' '.join(tasks)}`)"
@@ -376,17 +421,23 @@ class BuildRunner:
                     remedy,
                     searched=searched,
                 )
-            if located.returncode != 0:
-                ended = (
-                    f"timed out after {located.timeout_seconds}s"
-                    if located.timed_out
-                    else f"exited {located.returncode}"
-                )
-                request.refuse(
-                    "unknown_build_directory", f"{asking} {ended}", remedy, searched=searched
-                )
-            log = located.stdout
-        return dataclasses.replace(request.resolve(log, self.project_dir), rerun=rerun)
+            try:
+                if located.returncode != 0:
+                    ended = (
+                        f"timed out after {located.timeout_seconds}s"
+                        if located.timed_out
+                        else f"exited {located.returncode}"
+                    )
+                    request.refuse(
+                        "unknown_build_directory", f"{asking} {ended}", remedy, searched=searched
+                    )
+                apk = request.resolve(located.stdout, self.project_dir)
+            except ArtifactRefusal as refusal:
+                refusal.run = located
+                raise
+        else:
+            apk = request.resolve(log, self.project_dir)
+        return LocatedApk(apk=dataclasses.replace(apk, rerun=rerun), run=located)
 
     def test(self, clean: bool = False, suite: str | None = None) -> BuildResult:
         """
@@ -715,6 +766,7 @@ class BuildRunner:
                 cwd=str(self.project_dir),
                 capture_output=True,
                 text=True,
+                errors="replace",
                 check=False,
                 timeout=timeout,
                 **({"env": env} if env is not None else {}),
@@ -724,10 +776,8 @@ class BuildRunner:
             returncode = completed.returncode
         except subprocess.TimeoutExpired as e:
             duration = time.time() - start
-            stdout = e.stdout.decode() if isinstance(e.stdout, bytes) else (e.stdout or "")
-            stderr = (
-                e.stderr.decode() if isinstance(e.stderr, bytes) else (e.stderr or "")
-            ) + f"\nerror: Gradle timed out after {timeout}s"
+            stdout = _decoded(e.stdout)
+            stderr = _decoded(e.stderr) + f"\nerror: Gradle timed out after {timeout}s"
             parsed = parse_build_output(stdout, stderr)
             return BuildResult(
                 success=False,

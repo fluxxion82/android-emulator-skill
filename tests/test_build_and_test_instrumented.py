@@ -15,11 +15,10 @@ cannot show it; a Gradle started without it gets no answer.
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 
 import pytest
-from fake_toolchain import FakeToolchain, Rule, assert_refusal
+from fake_toolchain import FakeToolchain, Rule, assert_refusal, printed_command
 
 RECORDED = Path(__file__).resolve().parent / "fixtures" / "recorded" / "gradle-8.13"
 CLASS_ARG = "-Pandroid.testInstrumentationRunnerArguments.class="
@@ -431,9 +430,9 @@ def test_a_device_gone_when_gradle_ran_is_exit_3(
     said = json.dumps(payload) if payload else result.stderr
     # The serial AGP named, from its own sentence.
     assert "no-such-serial-xyz" in said, said
-    match = re.search(r"--get-log (build-[\w-]+)", said)
-    assert match, said
-    log = toolchain.run("build_and_test.py", "--get-log", match.group(1), "--json")
+    printed = printed_command(payload["remedy"] if payload else result.stderr, "build_and_test.py")
+    assert printed[0] == "--get-log", printed
+    log = toolchain.run("build_and_test.py", *printed, "--json", cwd=project)
     assert "DeviceException" in json.loads(log.stdout)["log"]
 
 
@@ -492,8 +491,9 @@ def test_a_timeout_names_the_instrumented_knob_and_keeps_the_partial_log(
     assert stopped.value.code == 1
     assert "timed out after 1s" in payload["error"]
     assert "ANDROID_EMU_INSTRUMENTED_TEST_TIMEOUT" in payload["remedy"]
-    match = re.search(r"--get-log (build-[\w-]+)", payload["remedy"])
-    assert match and partial.strip() in cache.get_log(match.group(1))
+    flag, build_id = printed_command(payload["remedy"], "build_and_test.py")
+    assert flag == "--get-log"
+    assert partial.strip() in cache.get_log(build_id)
 
 
 # --- a test's output cannot make a red run a device error -------------------

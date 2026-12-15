@@ -64,6 +64,7 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
+from pathlib import Path
 from types import SimpleNamespace
 
 import navigator
@@ -860,6 +861,75 @@ def test_a_printed_build_id_opens_that_builds_errors(tmp_path, recorded_gradle):
     assert errors.returncode == 0, errors.stdout + errors.stderr
     assert message in errors.stdout, errors.stdout
     assert len(chain.calls("gradlew")) == 1, "reading a build's errors ran the build again"
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    ["proj/gradlew/..", "proj" + "/." * 2100],
+    ids=["a file before ..", "longer than PATH_MAX"],
+)
+def test_a_project_spelling_the_file_system_cannot_open_is_refused_before_gradle(
+    spelling, tmp_path
+):
+    """Each folds to `proj`, and neither reaches it as spelled: no directory is named.
+
+    `gradlew` is a file, and `/.` repeated past PATH_MAX is too long to open.
+    Resolving the path folds the first and `Path` drops the second, so the
+    spelling itself is asked; both are refused, and gradlew never runs.
+    """
+    chain = FakeToolchain(tmp_path / "toolchain")
+    chain.assert_isolated()
+    project = tmp_path / "proj"
+    project.mkdir()
+    chain.install("gradlew", [], directory=project)
+
+    build = chain.run("build_and_test.py", "--project", spelling, cwd=tmp_path)
+
+    assert build.returncode == 1, build.stdout + build.stderr
+    assert f"Project directory not found: {spelling[:20]}" in build.stderr, build.stderr[:300]
+    assert chain.calls("gradlew") == []
+
+
+# How SKILL.md teaches the build: `--project .`, run from the project. Every
+# test before this one passed an absolute path, and `.` failed before Gradle
+# started: the wrapper was run as `gradlew`, by PATH lookup, with the working
+# directory already the project (and a relative `proj` as `proj/proj/gradlew`).
+_PROJECT_SPELLINGS = ["dot", "relative", "absolute", "through a link"]
+
+
+@pytest.mark.parametrize("spelling", _PROJECT_SPELLINGS)
+def test_the_project_spellings_an_agent_types_all_build(tmp_path, recorded_gradle, spelling):
+    """`--project .`, a relative path, an absolute one and one through a link all reach gradlew.
+
+    The stub wrapper replays a recorded successful build. What is asserted is
+    what an agent sees -- exit 0 and the success line -- and that the wrapper
+    was given the project as one absolute directory, the one the agent named.
+    """
+    chain = FakeToolchain(tmp_path / "toolchain")
+    chain.assert_isolated()
+    project = tmp_path / "proj"
+    project.mkdir()
+    chain.install(
+        "gradlew",
+        [Rule(("assembleDebug",), stdout=recorded_gradle("assemble_debug"))],
+        directory=project,
+    )
+    (tmp_path / "link").symlink_to(project, target_is_directory=True)
+    argument, cwd = {
+        "dot": (".", project),
+        "relative": ("proj", tmp_path),
+        "absolute": (str(project), tmp_path / "toolchain"),
+        "through a link": ("link", tmp_path),
+    }[spelling]
+
+    build = chain.run("build_and_test.py", "--project", argument, cwd=cwd)
+
+    assert build.returncode == 0, build.stdout + build.stderr
+    assert build.stdout.startswith("Build: SUCCESS"), build.stdout
+    (call,) = chain.calls("gradlew")
+    given = Path(call[call.index("-p") + 1])
+    assert given.is_absolute(), call
+    assert given.samefile(project), call
 
 
 def test_an_id_no_build_printed_opens_nothing(tmp_path):

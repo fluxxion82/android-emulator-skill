@@ -7,7 +7,7 @@ output formatting. Android counterpart of the iOS ``xcode/`` subpackage.
 """
 
 from .artifacts import ApkRequest, ArtifactRefusal, ResolvedApk
-from .builder import BuildResult, BuildRunner
+from .builder import BuildResult, BuildRunner, LocatedApk
 from .cache import BuildResultCache
 from .config import Config
 from .reporter import OutputFormatter
@@ -25,6 +25,7 @@ __all__ = [
     "BuildResultCache",
     "BuildRunner",
     "Config",
+    "LocatedApk",
     "OutputFormatter",
     "ResolvedApk",
     "aggregate_test_results",
