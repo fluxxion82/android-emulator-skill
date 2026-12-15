@@ -6,6 +6,7 @@ console parsing, progressive-disclosure caching, learned project config, and
 output formatting. Android counterpart of the iOS ``xcode/`` subpackage.
 """
 
+from .artifacts import ApkRequest, ArtifactRefusal, ResolvedApk
 from .builder import BuildResult, BuildRunner
 from .cache import BuildResultCache
 from .config import Config
@@ -18,11 +19,14 @@ from .results import (
 )
 
 __all__ = [
+    "ApkRequest",
+    "ArtifactRefusal",
     "BuildResult",
     "BuildResultCache",
     "BuildRunner",
     "Config",
     "OutputFormatter",
+    "ResolvedApk",
     "aggregate_test_results",
     "find_test_result_files",
     "parse_build_output",

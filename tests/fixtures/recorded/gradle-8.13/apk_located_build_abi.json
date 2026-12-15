@@ -1,0 +1,7 @@
+{
+  "app/build/intermediates/apk/debug/app-debug.apk": null,
+  "app/build/intermediates/apk/debug/output-metadata.json": "{\n  \"version\": 3,\n  \"artifactType\": {\n    \"type\": \"APK\",\n    \"kind\": \"Directory\"\n  },\n  \"applicationId\": \"com.example.composefixture\",\n  \"variantName\": \"debug\",\n  \"elements\": [\n    {\n      \"type\": \"SINGLE\",\n      \"filters\": [],\n      \"attributes\": [],\n      \"versionCode\": 1,\n      \"versionName\": \"1.0\",\n      \"outputFile\": \"app-debug.apk\"\n    }\n  ],\n  \"elementType\": \"File\",\n  \"minSdkVersionForDexing\": 24\n}",
+  "app/build/intermediates/apk_ide_redirect_file/debug/createDebugApkListingFileRedirect/redirect.txt": "#- File Locator -\nlistingFile=../../../apk/debug/output-metadata.json\n",
+  "app/build/outputs/apk/debug/app-debug.apk": null,
+  "app/build/outputs/apk/debug/output-metadata.json": "{\n  \"version\": 3,\n  \"artifactType\": {\n    \"type\": \"APK\",\n    \"kind\": \"Directory\"\n  },\n  \"applicationId\": \"com.example.composefixture\",\n  \"variantName\": \"debug\",\n  \"elements\": [\n    {\n      \"type\": \"SINGLE\",\n      \"filters\": [],\n      \"attributes\": [],\n      \"versionCode\": 1,\n      \"versionName\": \"1.0\",\n      \"outputFile\": \"app-debug.apk\"\n    }\n  ],\n  \"elementType\": \"File\",\n  \"minSdkVersionForDexing\": 24\n}"
+}

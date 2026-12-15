@@ -1,0 +1,8 @@
+{
+  "app/build/intermediates/apk_ide_redirect_file/freeDebug/createFreeDebugApkListingFileRedirect/redirect.txt": "#- File Locator -\nlistingFile=../../../../outputs/apk/free/debug/output-metadata.json\n",
+  "app/build/intermediates/apk_ide_redirect_file/proDebug/createProDebugApkListingFileRedirect/redirect.txt": "#- File Locator -\nlistingFile=../../../../outputs/apk/pro/debug/output-metadata.json\n",
+  "app/build/outputs/apk/free/debug/app-free-debug.apk": null,
+  "app/build/outputs/apk/free/debug/output-metadata.json": "{\n  \"version\": 3,\n  \"artifactType\": {\n    \"type\": \"APK\",\n    \"kind\": \"Directory\"\n  },\n  \"applicationId\": \"com.example.composefixture\",\n  \"variantName\": \"freeDebug\",\n  \"elements\": [\n    {\n      \"type\": \"SINGLE\",\n      \"filters\": [],\n      \"attributes\": [],\n      \"versionCode\": 1,\n      \"versionName\": \"1.0\",\n      \"outputFile\": \"app-free-debug.apk\"\n    }\n  ],\n  \"elementType\": \"File\",\n  \"minSdkVersionForDexing\": 24\n}",
+  "app/build/outputs/apk/pro/debug/app-pro-debug.apk": null,
+  "app/build/outputs/apk/pro/debug/output-metadata.json": "{\n  \"version\": 3,\n  \"artifactType\": {\n    \"type\": \"APK\",\n    \"kind\": \"Directory\"\n  },\n  \"applicationId\": \"com.example.composefixture\",\n  \"variantName\": \"proDebug\",\n  \"elements\": [\n    {\n      \"type\": \"SINGLE\",\n      \"filters\": [],\n      \"attributes\": [],\n      \"versionCode\": 1,\n      \"versionName\": \"1.0\",\n      \"outputFile\": \"app-pro-debug.apk\"\n    }\n  ],\n  \"elementType\": \"File\",\n  \"minSdkVersionForDexing\": 24\n}"
+}

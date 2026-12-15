@@ -140,6 +140,35 @@ android {
 _ASSEMBLE_DEBUG = ":app:assembleDebug"
 _ASSEMBLE_RELEASE = ":app:assembleRelease"
 _APK_OUTPUTS = "app/build/outputs/apk"
+# What build_and_test runs with no --module: the task in every project that has it.
+_ASSEMBLE_DEBUG_ANYWHERE = "assembleDebug"
+# The question build_and_test puts into the build's own invocation, so the log
+# that names the packaging task also says where the module builds.
+_BUILD_DIR_QUESTION = [":app:properties", "--property", "buildDir"]
+# A module's build directory put somewhere else, appended to a copy's
+# app/build.gradle.
+_MOVED_BUILD_DIR = "\nlayout.buildDirectory = file('out')\n"
+# Gradle prints a project's description after its name in the banner above a
+# report, so above the answer to the build-directory question too.
+_DESCRIBED = "\ndescription = 'The scaffold application'\n"
+# Two of the options Android Studio injects, as project properties: each moves
+# a variant's APK without moving the build directory. The location is read
+# against the module's directory, so this one is beside app/, outside its
+# build directory.
+_APK_LOCATION_ARG = "-Pandroid.injected.apk.location="
+_BUILD_ABI_ARG = "-Pandroid.injected.build.abi="
+_APK_ELSEWHERE = f"{_APK_LOCATION_ARG}../apk-elsewhere"
+_BUILD_FOR_ABI = f"{_BUILD_ABI_ARG}x86_64"
+# What a located build's snapshot holds: AGP's pointer to each variant's
+# output-metadata.json, and every place the three builds above put an APK. The
+# same globs for every build, so a place a build left empty shows as absent.
+_APK_SNAPSHOT = (
+    "app/*/intermediates/apk_ide_redirect_file/**/*",
+    "app/*/intermediates/apk/**/*",
+    "app/*/outputs/apk/**/*",
+    "apk-elsewhere/**/*",
+)
+_REDIRECT_TASK = "> Task :app:createDebugApkListingFileRedirect"
 # ABI splits, appended to a copy of the compose scaffold's app/build.gradle:
 # one APK per listed ABI instead of one for all, described by one
 # output-metadata.json. The scaffold's own code is all Kotlin; its one native
@@ -163,7 +192,7 @@ android {
 # and resolves miscased names, so no pattern over task names can say which ones
 # reach a device; a closed list can. _args_refusal() refuses, quoting it, any
 # element not listed here, before Gradle runs at all. A new fixture adds its
-# task here, fully spelled and module-qualified exactly as it appears in args.
+# task here, fully spelled, exactly as it appears in args.
 #
 # Some entries are deliberately not real tasks -- a missing variant, an
 # ambiguous abbreviation, a miscased name -- because Gradle's answer to them is
@@ -189,6 +218,7 @@ KNOWN_TASKS = frozenset(
         _ROOM_EXPORT_TASK,
         _ASSEMBLE_DEBUG,
         _ASSEMBLE_RELEASE,
+        _ASSEMBLE_DEBUG_ANYWHERE,
     }
 )
 # The known tasks that install on or run against a device: a fixture running
@@ -202,7 +232,14 @@ KNOWN_VALUE_FLAGS = frozenset({"--property"})
 # -P project properties, by the text up to and including '='. A property cannot
 # select a task, but "-P..." would also admit AGP's injected options, some of
 # which change what a device run does, so these are enumerated too.
-KNOWN_PROPERTY_PREFIXES = (_INSTRUMENTED_CLASS_ARG, _ROOM_SCHEMA_VERSION_ARG)
+# The two injected options listed only move where an assemble task writes its
+# APK.
+KNOWN_PROPERTY_PREFIXES = (
+    _INSTRUMENTED_CLASS_ARG,
+    _ROOM_SCHEMA_VERSION_ARG,
+    _APK_LOCATION_ARG,
+    _BUILD_ABI_ARG,
+)
 assert DEVICE_TASKS <= KNOWN_TASKS
 
 
@@ -277,6 +314,13 @@ class GradleFixture:
         tree_fixture: Name the ``tree_root`` listing is recorded under.
         tree_description: The manifest's description of that listing. Defaults
             to one naming AGP as what laid the directory out.
+        snapshot_globs: Globs, relative to the copy, for what the run left
+            on disk. Every file they match is recorded in one JSON object as
+            ``snapshot_fixture``, keyed by its path relative to the copy: the
+            text of a ``.json`` or ``.txt`` file, null for any other (an APK
+            is recorded by name, not by bytes). At least one file must match.
+        snapshot_fixture: Name the snapshot is recorded under.
+        snapshot_description: The manifest's description of the snapshot.
         unchanged_glob: Glob, relative to the copy, for one file that exists
             before the recorded run (made by ``prime`` or ``earlier_runs``).
             Whether the recorded run left its bytes and its modification time
@@ -310,6 +354,9 @@ class GradleFixture:
     tree_root: str | None = None
     tree_fixture: str | None = None
     tree_description: str | None = None
+    snapshot_globs: tuple[str, ...] = ()
+    snapshot_fixture: str | None = None
+    snapshot_description: str | None = None
     unchanged_glob: str | None = None
 
 
@@ -984,6 +1031,149 @@ FIXTURES: list[GradleFixture] = [
             "appended to app/build.gradle."
         ),
     ),
+    # --- Located builds: the build is also asked, in the same invocation, where
+    # the module builds, and what it left is recorded with AGP's own pointer to
+    # each variant's output-metadata.json (redirect.txt). Together they are what
+    # a resolver follows from a build's log to its APK without assuming a path.
+    GradleFixture(
+        name="assemble_debug_located",
+        args=[_ASSEMBLE_DEBUG, *_BUILD_DIR_QUESTION],
+        scaffold=COMPOSE,
+        fresh_copy=True,
+        expect_success=True,
+        requires_in_log=_REDIRECT_TASK,
+        snapshot_globs=_APK_SNAPSHOT,
+        snapshot_fixture="apk_located_debug",
+        description=(
+            "The debug build with the build-directory question in the same "
+            "invocation: the log names the packaging task, the task that wrote "
+            "the pointer, and under ':app:properties' the module's buildDir."
+        ),
+    ),
+    GradleFixture(
+        name="assemble_debug_located_rerun",
+        args=[_ASSEMBLE_DEBUG_ANYWHERE, *_BUILD_DIR_QUESTION],
+        earlier_runs=((_ASSEMBLE_DEBUG_ANYWHERE,),),
+        scaffold=COMPOSE,
+        expect_success=True,
+        requires_in_log=f"{_REDIRECT_TASK} UP-TO-DATE",
+        snapshot_globs=_APK_SNAPSHOT,
+        snapshot_fixture="apk_located_debug_rerun",
+        description=(
+            "What BuildRunner.resolve_apk runs when no --module was given: "
+            "the build first, as it is run then (assembleDebug in every "
+            "project), and then the same task again with the question, once "
+            "the first log has named the module. This is the second run: the "
+            "packaging task and the pointer's task UP-TO-DATE, and the "
+            "question's own task, executed, the last one in the log."
+        ),
+    ),
+    GradleFixture(
+        name="assemble_release_located_after_debug",
+        args=[_ASSEMBLE_RELEASE, *_BUILD_DIR_QUESTION],
+        earlier_runs=((_ASSEMBLE_DEBUG,),),
+        scaffold=COMPOSE,
+        expect_success=True,
+        requires_in_log="> Task :app:createReleaseApkListingFileRedirect",
+        snapshot_globs=_APK_SNAPSHOT,
+        snapshot_fixture="apk_located_release_after_debug",
+        description=(
+            "The stale-output counterexample, located: a release build in a "
+            "copy that holds an earlier debug build. The debug variant's "
+            "pointer, metadata and APK are all still on disk; only the log "
+            "says this build did not produce them."
+        ),
+    ),
+    GradleFixture(
+        name="assemble_flavored_debug_located",
+        args=[_ASSEMBLE_DEBUG, *_BUILD_DIR_QUESTION],
+        scaffold=COMPOSE,
+        app_build_append=_FLAVORS,
+        expect_success=True,
+        requires_in_log="> Task :app:createProDebugApkListingFileRedirect",
+        snapshot_globs=_APK_SNAPSHOT,
+        snapshot_fixture="apk_located_flavored_debug",
+        description=(
+            "assembleDebug with two product flavors, located: one pointer per "
+            "variant, each naming that variant's own output-metadata.json."
+        ),
+    ),
+    GradleFixture(
+        name="assemble_abi_splits_debug_located",
+        args=[_ASSEMBLE_DEBUG, *_BUILD_DIR_QUESTION],
+        scaffold=COMPOSE,
+        app_build_append=_ABI_SPLITS,
+        expect_success=True,
+        requires_in_log=_REDIRECT_TASK,
+        snapshot_globs=_APK_SNAPSHOT,
+        snapshot_fixture="apk_located_abi_splits_debug",
+        description=(
+            "The ABI-split debug build, located: one pointer, one "
+            "output-metadata.json, several APKs."
+        ),
+    ),
+    GradleFixture(
+        name="assemble_debug_located_moved_build_dir",
+        args=[_ASSEMBLE_DEBUG, *_BUILD_DIR_QUESTION],
+        scaffold=COMPOSE,
+        app_build_append=_MOVED_BUILD_DIR,
+        expect_success=True,
+        requires_in_log=_REDIRECT_TASK,
+        snapshot_globs=_APK_SNAPSHOT,
+        snapshot_fixture="apk_located_moved_build_dir",
+        description=(
+            "The debug build of a module whose build directory is moved to "
+            "out/: the answer names it, and the pointer and the APK are below "
+            "it, so <module>/build is not where a build's output has to be."
+        ),
+    ),
+    GradleFixture(
+        name="assemble_debug_located_apk_location",
+        args=[_ASSEMBLE_DEBUG, _APK_ELSEWHERE, *_BUILD_DIR_QUESTION],
+        earlier_runs=((_ASSEMBLE_DEBUG,),),
+        scaffold=COMPOSE,
+        expect_success=True,
+        requires_in_log=_REDIRECT_TASK,
+        snapshot_globs=_APK_SNAPSHOT,
+        snapshot_fixture="apk_located_apk_location",
+        description=(
+            "A debug build with android.injected.apk.location set, in a copy "
+            "that holds an ordinary debug build: AGP writes the APK and its "
+            "metadata to the location, outside the build directory, and the "
+            "pointer follows. The earlier build's APK and metadata are still "
+            "under outputs/apk, and the log reads as the ordinary build's "
+            "does, so only the pointer says which APK is this build's."
+        ),
+    ),
+    GradleFixture(
+        name="assemble_debug_located_build_abi",
+        args=[_ASSEMBLE_DEBUG, _BUILD_FOR_ABI, *_BUILD_DIR_QUESTION],
+        earlier_runs=((_ASSEMBLE_DEBUG,),),
+        scaffold=COMPOSE,
+        expect_success=True,
+        requires_in_log=_REDIRECT_TASK,
+        snapshot_globs=_APK_SNAPSHOT,
+        snapshot_fixture="apk_located_build_abi",
+        description=(
+            "A debug build with android.injected.build.abi set, as Android "
+            "Studio sets it for the device it deploys to, in a copy that holds "
+            "an ordinary debug build: AGP writes the APK under "
+            "intermediates/apk, inside the build directory, and the pointer "
+            "follows. The earlier build's APK is still under outputs/apk."
+        ),
+    ),
+    GradleFixture(
+        name="assemble_debug_located_described",
+        args=[_ASSEMBLE_DEBUG, *_BUILD_DIR_QUESTION],
+        scaffold=COMPOSE,
+        app_build_append=_DESCRIBED,
+        expect_success=True,
+        requires_in_log="Project ':app' - The scaffold application",
+        description=(
+            "The located debug build of a module that has a description: the "
+            "banner above the answer carries it after the project's name."
+        ),
+    ),
 ]
 
 
@@ -1200,12 +1390,31 @@ def _tree_listing(copy: Path, root: Path) -> str:
     return "\n".join(lines) + "\n"
 
 
+# The files a snapshot keeps the text of; any other is recorded by name.
+_SNAPSHOT_TEXT = frozenset({".json", ".txt"})
+
+
+def _snapshot(copy: Path, globs: tuple[str, ...]) -> str:
+    """Every file ``globs`` match under ``copy``, as JSON: its path to its text, or null."""
+    found = sorted({path for pattern in globs for path in copy.glob(pattern) if path.is_file()})
+    if not found:
+        raise ValueError(f"{', '.join(globs)} matched no file")
+    held = {
+        path.relative_to(copy).as_posix(): (
+            path.read_text(encoding="utf-8") if path.suffix in _SNAPSHOT_TEXT else None
+        )
+        for path in found
+    }
+    return json.dumps(held, indent=2) + "\n"
+
+
 def _collect_outputs(fixture: GradleFixture, copy: Path) -> dict[str, tuple[str, str]]:
     """Files the run wrote that are recorded alongside its log.
 
-    Returns ``{"results": (relative path, text), "tree": (root, listing)}``,
-    either key absent when the fixture does not ask for it. Raises ValueError
-    when what was asked for is not there, or is not exactly one file.
+    Returns ``{"results": (relative path, text), "tree": (root, listing),
+    "snapshot": (globs, JSON)}``, a key absent when the fixture does not ask
+    for it. Raises ValueError when what was asked for is not there, or (for
+    ``results``) is not exactly one file.
     """
     outputs: dict[str, tuple[str, str]] = {}
     if fixture.results_glob is not None:
@@ -1222,6 +1431,11 @@ def _collect_outputs(fixture: GradleFixture, copy: Path) -> dict[str, tuple[str,
         if not root.is_dir():
             raise ValueError(f"{fixture.tree_root} was not created")
         outputs["tree"] = (fixture.tree_root, _tree_listing(copy, root))
+    if fixture.snapshot_globs:
+        outputs["snapshot"] = (
+            ", ".join(fixture.snapshot_globs),
+            _snapshot(copy, fixture.snapshot_globs),
+        )
     return outputs
 
 
@@ -1261,14 +1475,15 @@ def _scrub(text: str, extra_roots: tuple[Path, ...] = ()) -> str:
     return text.replace(str(Path.home()), "~")
 
 
+def _sidecars(fixture: GradleFixture) -> list[str]:
+    """The names a fixture's run records beside its own, in the order it writes them."""
+    named = (fixture.results_fixture, fixture.tree_fixture, fixture.snapshot_fixture)
+    return [name for name in named if name is not None]
+
+
 def _sidecar_parents() -> dict[str, str]:
     """Recorded names that are written by another fixture's run, to that fixture."""
-    parents = {}
-    for fixture in FIXTURES:
-        for sidecar in (fixture.results_fixture, fixture.tree_fixture):
-            if sidecar is not None:
-                parents[sidecar] = fixture.name
-    return parents
+    return {sidecar: fixture.name for fixture in FIXTURES for sidecar in _sidecars(fixture)}
 
 
 def _ordered_names() -> list[str]:
@@ -1276,7 +1491,7 @@ def _ordered_names() -> list[str]:
     order = []
     for fixture in FIXTURES:
         order.append(fixture.name)
-        order.extend(s for s in (fixture.results_fixture, fixture.tree_fixture) if s is not None)
+        order.extend(_sidecars(fixture))
     return order
 
 
@@ -1551,6 +1766,20 @@ def record(gradle: str, only: set[str] | None = None, serial: str | None = None)
                     f"layout AGP writes is ground truth rather than an assumption.",
                 )
             )
+        if "snapshot" in outputs:
+            globs, held = outputs["snapshot"]
+            sidecars.append(
+                (
+                    fixture.snapshot_fixture,
+                    "json",
+                    _scrub(held, copies),
+                    {"snapshot_globs": list(fixture.snapshot_globs)},
+                    fixture.snapshot_description
+                    or f"What {fixture.name} left on disk under {globs}: each "
+                    f"file's path to its text, or to null for a file recorded by "
+                    f"name only.",
+                )
+            )
         for name, ext, body, extra, description in sidecars:
             side_path = out_dir / f"{name}.{ext}"
             side_path.write_text(body, encoding="utf-8")
@@ -1653,9 +1882,8 @@ def main() -> None:
             catches = f"  [catches {', '.join(fixture.catches)}]" if fixture.catches else ""
             device = "  [needs --serial]" if fixture.android_serial == SERIAL_FROM_ARGS else ""
             print(f"{fixture.name:<{width}}  gradle {' '.join(fixture.args)}{catches}{device}")
-            for sidecar in (fixture.results_fixture, fixture.tree_fixture):
-                if sidecar is not None:
-                    print(f"  {sidecar}  (written by {fixture.name})")
+            for sidecar in _sidecars(fixture):
+                print(f"  {sidecar}  (written by {fixture.name})")
         return
 
     sys.exit(record(args.gradle, set(args.only) if args.only else None, args.serial))
