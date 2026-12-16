@@ -192,6 +192,30 @@ def test_a_phone_s_serial_is_redacted_and_its_row_kept():
     assert "offline" in [d["state"] for d in after]
 
 
+def test_a_usb_row_is_redacted_whatever_its_serial_reads():
+    """Control: the recorded handset row renamed `emulator-5554`, its `usb:` tag kept."""
+    listing = RecordedFixtures(RECORDED_ROOT / "emulator-api35").text("adb_devices_handset_first")
+    renamed = listing.replace(rf.SERIAL_REDACTED, "emulator-5554", 1)
+    assert renamed != listing and " usb:" in renamed.split("\n")[1]
+
+    assert rf._redact_serials(renamed) == listing
+
+
+def test_a_usb_row_reading_unauthorized_is_no_emulator_s():
+    """Control: the recorded unauthorized emulator row given a `usb:` tag."""
+    listing = RecordedFixtures(RECORDED_ROOT / "emulator-api33").text("adb_devices_unauthorized")
+    assert rf._unauthorized_target(rf.Capture(listing, "", 0), "emulator-5556")[0] == (
+        "emulator-5558"
+    )
+    lines = listing.split("\n")
+    (row,) = [i for i, line in enumerate(lines) if " unauthorized " in line]
+    serial, state, *rest = lines[row].split()
+    lines[row] = " ".join([serial, state, "usb:1-1", *rest])
+
+    with pytest.raises(rf.CaptureError, match="need exactly one"):
+        rf._unauthorized_target(rf.Capture("\n".join(lines), "", 0), "emulator-5556")
+
+
 def test_emulator_serials_and_the_header_are_left_alone():
     listing = RecordedFixtures(RECORDED_ROOT / "emulator-api33").text("adb_devices_offline")
     assert rf._redact_serials(listing) == listing

@@ -404,6 +404,23 @@ def test_a_failing_adb_exit_fails_the_geo_fix(monkeypatch):
     assert "some console complaint" in msg
 
 
+def test_a_phone_whose_host_is_named_like_an_emulator_is_refused(monkeypatch):
+    """`adb connect emulator-office:5555` names a phone so; it has no console."""
+    monkeypatch.setattr(
+        location,
+        "get_connected_devices",
+        lambda: [{"serial": "emulator-office:5555", "state": "device", "type": "device"}],
+    )
+    calls: list[list[str]] = []
+    monkeypatch.setattr(
+        adb_exec.subprocess, "run", lambda cmd, *a, **k: calls.append(list(cmd)) or _FakeCompleted()
+    )
+    ok, msg = LocationManager(serial="emulator-office:5555").set_coordinate(1.0, 2.0)
+    assert ok is False
+    assert "physical device" in msg
+    assert calls == []
+
+
 def test_physical_device_is_refused(monkeypatch):
     # A non-emulator serial that resolves to a physical device must be refused
     # before any geo fix call, not silently no-op'd.

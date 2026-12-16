@@ -177,7 +177,7 @@ def _focused_activity(adb: str, serial: str) -> str | None:
 def compose_app(run_skill, adb: str, compose_device: str):
     """Launch the fixture app and wait until it is the focused activity.
 
-    `--launch` waits for the activity to be displayed, and this polls until the
+    `--launch` waits for Android's launch report, and this polls until the
     window manager agrees it is focused. Without the wait, `screen_mapper` ran
     against whatever was still in front -- on a slow hosted runner, the launcher
     or a splash -- and the failure was reported as "R11 has regressed", a

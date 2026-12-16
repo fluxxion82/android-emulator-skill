@@ -1,0 +1,6 @@
+List of devices attached
+SERIALREDACTED         device usb:35651584X product:coral model:Pixel_4_XL device:coral transport_id:38
+emulator-5560          device product:sdk_gphone16k_arm64 model:sdk_gphone16k_arm64 device:emu64a16k transport_id:43
+emulator-5562          device product:sdk_gphone64_arm64 model:sdk_gphone64_arm64 device:emu64a transport_id:42
+emulator-5580          device product:sdk_phone64_arm64 model:Android_SDK_built_for_arm64 device:emu64a transport_id:16
+

@@ -81,7 +81,10 @@ from .adb_exec import (
     AdbCommandError,
     AdbError,
     DeviceNotFoundError,
+    DeviceOfflineError,
+    DeviceUnauthorizedError,
     MultipleDevicesError,
+    SerialRequiredError,
     run_adb,
 )
 from .hierarchy import capture_hierarchy_dict
@@ -166,6 +169,35 @@ def build_adb_command(
     return cmd
 
 
+# What the emulator names itself in `adb devices`: `emulator-` and its console
+# port. A rule read off the prefix also takes `emulator-office:5555`, a phone
+# reached over TCP at a host of that name.
+EMULATOR_SERIAL = re.compile(r"emulator-\d+")
+
+
+def is_emulator(serial: str, tags: Iterable[str] = ()) -> bool:
+    """Whether a device is provably an emulator.
+
+    Its serial is ``emulator-<port>`` and nothing else, and its ``adb devices
+    -l`` tags name no ``usb:`` transport: an emulator is reached over its
+    console port, so a USB row is a handset whatever its serial says.
+
+    The limit: where only a serial is known -- the recorders' checks of their
+    target serial, the live-test fixtures in tests/conftest.py, location.py's
+    shortcut -- the serial rule alone decides, so a USB handset reporting a
+    serial of the form ``emulator-<port>`` would pass there. No such handset
+    is known to this project. A ``<host>:<port>`` device over TCP, whatever
+    the host is called, fails the serial rule everywhere.
+
+    Args:
+        serial: The serial as ``adb devices`` prints it.
+        tags: The row's ``key:value`` fields, when ``-l`` gave any.
+    """
+    return bool(EMULATOR_SERIAL.fullmatch(serial)) and not any(
+        tag.startswith("usb:") for tag in tags
+    )
+
+
 def get_connected_devices() -> list:
     """
     Get list of connected Android devices and emulators.
@@ -176,7 +208,7 @@ def get_connected_devices() -> list:
         List of device dicts with keys:
         - "serial": Device serial (e.g., "emulator-5554", "ABC123")
         - "state": Device state ("device", "offline", "unauthorized")
-        - "type": Device type ("emulator" or "device")
+        - "type": "emulator" when :func:`is_emulator` says so, else "device"
 
     Example:
         devices = get_connected_devices()
@@ -207,8 +239,7 @@ def get_connected_devices() -> list:
                 serial = parts[0]
                 state = parts[1]
 
-                # Determine device type
-                device_type = "emulator" if serial.startswith("emulator-") else "device"
+                device_type = "emulator" if is_emulator(serial, parts[2:]) else "device"
 
                 devices.append({"serial": serial, "state": state, "type": device_type})
 
@@ -352,6 +383,94 @@ def resolve_one_device(identifier: str | None) -> str:
             remedy=remedy,
         )
     return available[0]
+
+
+_START_AN_EMULATOR = (
+    "Start an emulator (`emulator -avd <device-name>`) or connect a device; "
+    "`adb devices` lists what is attached."
+)
+
+
+def resolve_run_device(identifier: str | None) -> str:
+    """The device a run installs and launches on: an exact serial, or the one ready emulator.
+
+    With ``identifier``, the attached device whose serial is exactly that, in
+    any state; no type or substring match (``resolve_device_identifier``
+    answers ``emulator-5554`` for ``emulator``, ``emulator-555`` and ``""``).
+    A phone is used only this way.
+
+    Without it, the one emulator in state ``device`` (:func:`is_emulator`: a
+    serial that is ``emulator-<port>`` and nothing else, on no USB
+    transport). A phone is never chosen without its serial, even alone: ``adb
+    devices`` lists a USB phone before the emulators
+    (adb_devices_handset_first), so taking the first ready row picks it. A
+    device reached over TCP is named ``<host>:<port>``, so one whose host is
+    called ``emulator-office`` is not an emulator here.
+
+    Raises:
+        DeviceNotFoundError: The serial is not attached, or no device is ready
+            (exit 3).
+        DeviceOfflineError, DeviceUnauthorizedError: The named device is in
+            that state (exit 3).
+        MultipleDevicesError: Several emulators are ready (exit 1).
+        SerialRequiredError: Only phones are ready (exit 1).
+    """
+    devices = get_connected_devices()
+    ready = [d["serial"] for d in devices if d["state"] == "device"]
+    choose = f"Pass --serial with one of: {', '.join(ready)}." if ready else _START_AN_EMULATOR
+    if identifier is not None:
+        named = [d for d in devices if d["serial"] == identifier]
+        if not named:
+            raise DeviceNotFoundError(
+                f"No attached device has the serial {identifier!r}; --serial takes a serial "
+                f"exactly as `adb devices` prints it. {choose}",
+                remedy=choose,
+            )
+        state = named[0]["state"]
+        if state == "device":
+            return identifier
+        if state == "offline":
+            remedy = (
+                "Reconnect it, or restart the adb server with "
+                "`adb kill-server && adb start-server`."
+            )
+            raise DeviceOfflineError(
+                f"Device {identifier} is attached but offline. {remedy}", remedy=remedy
+            )
+        if state == "unauthorized":
+            remedy = "Unlock it and accept the 'Allow USB debugging?' prompt, then retry."
+            raise DeviceUnauthorizedError(
+                f"Device {identifier} has not authorized this computer. {remedy}", remedy=remedy
+            )
+        raise DeviceNotFoundError(
+            f"Device {identifier} is attached in state {state!r}, not ready. {choose}",
+            remedy=choose,
+        )
+    emulators = [d["serial"] for d in devices if d["state"] == "device" and d["type"] == "emulator"]
+    if len(emulators) == 1:
+        return emulators[0]
+    if len(emulators) > 1:
+        raise MultipleDevicesError(
+            f"More than one emulator is ready ({', '.join(emulators)}), and this runs on one. "
+            f"{choose}",
+            remedy=choose,
+        )
+    if ready:
+        remedy = (
+            f"Pass --serial {ready[0]} to use it, or start an emulator."
+            if len(ready) == 1
+            else f"{choose} Or start an emulator."
+        )
+        raise SerialRequiredError(
+            f"No emulator is ready, only {', '.join(ready)}: a phone is used only when "
+            f"named by its exact serial. {remedy}",
+            remedy=remedy,
+        )
+    seen = ", ".join(f"{d['serial']} is {d['state']}" for d in devices)
+    raise DeviceNotFoundError(
+        f"No device is ready{f' ({seen})' if seen else ''}. {_START_AN_EMULATOR}",
+        remedy=_START_AN_EMULATOR,
+    )
 
 
 def list_devices(device_type: str | None = None, state: str | None = None) -> list:

@@ -59,7 +59,7 @@ def _real_device_query(monkeypatch, recorded) -> None:
 
     Stubbing the query's *return value* would let the test agree with a wrong
     idea of how ``type`` is computed. Patching one level lower keeps the
-    production parser -- and its ``serial.startswith("emulator-")`` rule -- in
+    production parser -- and its emulator rule, ``device_utils.is_emulator`` -- in
     the path being asserted.
     """
     from common import device_utils

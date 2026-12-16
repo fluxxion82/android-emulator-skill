@@ -78,6 +78,104 @@ class FakeDevice:
         return rf.Capture("", "", 0)
 
 
+class FakeUsers:
+    """Answers `pm create-user`, `pm list users` and `pm remove-user` from recordings."""
+
+    recorded = RecordedFixtures(RECORDED_ROOT / "emulator-api33")
+
+    def __init__(self, *listings: rf.Capture, create_error: BaseException | None = None) -> None:
+        self.listings = list(listings)
+        self.calls: list[list[str]] = []
+        self.create_error = create_error or rf.CaptureError("timed out after 60s")
+
+    def run(self, args, _serial, *_timeout, **_keywords):
+        self.calls.append(list(args))
+        if args[:3] == ["shell", "pm", "create-user"]:
+            raise self.create_error
+        if args[:4] == ["shell", "pm", "list", "users"]:
+            return self.listings.pop(0) if len(self.listings) > 1 else self.listings[0]
+        if args[:3] == ["shell", "pm", "remove-user"]:
+            return rf.Capture("", "", 0)
+        raise AssertionError(f"unexpected command {args}")
+
+    @classmethod
+    def listing(cls, name: str) -> rf.Capture:
+        return rf.Capture(cls.recorded.text(name), "", 0)
+
+
+@pytest.fixture
+def users(monkeypatch):
+    def install(*listings: rf.Capture, **keywords) -> FakeUsers:
+        fake = FakeUsers(*listings, **keywords)
+        monkeypatch.setattr(rf, "_run", fake.run)
+        monkeypatch.setattr(rf.time, "sleep", lambda _seconds: None)
+        return fake
+
+    return install
+
+
+def test_a_create_user_that_timed_out_still_has_its_user_removed(users):
+    two, one = FakeUsers.listing("pm_list_users_two_users"), FakeUsers.listing("pm_list_users")
+    assert f":{rf._TMP_USER_NAME}:" in two.text and rf._TMP_USER_NAME not in one.text
+    fake = users(one, two, one)
+
+    with pytest.raises(rf.CaptureError, match="timed out after 60s"), rf._throwaway_user(SERIAL):
+        pytest.fail("the body ran without a user")
+
+    (created,) = re.findall(rf"UserInfo\{{(\d+):{rf._TMP_USER_NAME}:", two.text)
+    assert ["shell", "pm", "remove-user", created] in fake.calls
+
+
+def test_a_listing_that_failed_is_not_read_as_the_user_gone(users):
+    """Review: the recorded `adb: device ... not found` passed _secondary_user_gone."""
+    refusal = RecordedFixtures(RECORDED_ROOT / "emulator-api35").text("adb_shell_device_not_found")
+    users(rf.Capture("", refusal, 1))
+
+    with pytest.raises(rf.CaptureError, match="names no user 0"):
+        rf._secondary_user_gone(SERIAL)
+
+
+def test_a_user_of_that_name_already_there_is_refused_not_removed(users):
+    """Review: the cleanup removed a user the run had not made."""
+    fake = users(FakeUsers.listing("pm_list_users_two_users"))
+
+    with pytest.raises(rf.CaptureError, match="already on the device"), rf._throwaway_user(SERIAL):
+        pytest.fail("the body ran beside a user it did not make")
+
+    assert [call[:3] for call in fake.calls] == [["shell", "pm", "list"]]
+
+
+def test_an_interrupt_stays_an_interrupt_when_the_cleanup_fails(users, capsys):
+    """Review: a failed cleanup turned Ctrl-C into a CaptureError, and the run went on."""
+    refusal = RecordedFixtures(RECORDED_ROOT / "emulator-api35").text("adb_shell_device_not_found")
+    users(
+        FakeUsers.listing("pm_list_users"),
+        rf.Capture("", refusal, 1),
+        create_error=KeyboardInterrupt(),
+    )
+
+    with pytest.raises(KeyboardInterrupt), rf._throwaway_user(SERIAL):
+        pass
+    assert "interrupted; then the cleanup failed" in capsys.readouterr().err
+
+
+def test_a_failed_capture_and_a_failed_cleanup_are_both_said(users):
+    refusal = RecordedFixtures(RECORDED_ROOT / "emulator-api35").text("adb_shell_device_not_found")
+    users(FakeUsers.listing("pm_list_users"), rf.Capture("", refusal, 1))
+
+    with pytest.raises(rf.CaptureError) as raised, rf._throwaway_user(SERIAL):
+        pass
+    assert "timed out after 60s" in str(raised.value)
+    assert "names no user 0" in str(raised.value)
+
+
+def test_a_user_still_listed_after_removal_is_said(users):
+    users(FakeUsers.listing("pm_list_users_two_users"))
+
+    with pytest.raises(rf.CaptureError, match="still listed after pm remove-user"):
+        rf._remove_users_named(SERIAL, rf._TMP_USER_NAME)
+
+
 @pytest.fixture
 def device(monkeypatch):
     fake = FakeDevice({"window_animation_scale": "1.0", "transition_animation_scale": "0.5"})
