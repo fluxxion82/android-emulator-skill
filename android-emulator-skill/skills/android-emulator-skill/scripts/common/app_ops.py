@@ -362,11 +362,15 @@ def parse_resolved_component(output: str, package: str) -> str | None:
     ``resolve_activity_launcher_scaffold``). ``No activity found``
     (``resolve_activity_no_launcher``), a line that is not a component, or a
     component of another package is None.
+
+    ``package`` may be a whole ``package/class``: the package manager then
+    names that class whatever its category, in short form, or ``No activity
+    found`` (``resolve_activity_component_*``). Its package is the one compared.
     """
     line = _last_line(output)
     if line is None or not _COMPONENT.fullmatch(line):
         return None
-    return line if line.partition("/")[0] == package else None
+    return line if line.partition("/")[0] == package.partition("/")[0] else None
 
 
 @dataclass(frozen=True)
@@ -380,6 +384,9 @@ class LauncherResolution:
 
 def resolve_launcher(serial: str, package: str) -> LauncherResolution:
     """``cmd package resolve-activity --brief -c LAUNCHER <package>``.
+
+    ``package`` may be a whole ``package/class``, as ``app_launcher --launch``
+    takes one; see :func:`parse_resolved_component`.
 
     Raises:
         adb_exec.DeviceError: The device could not be reached.

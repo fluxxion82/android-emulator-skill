@@ -83,8 +83,8 @@ commit the diff: a fixture that changes shape is exactly the signal you want.
 
 The install, launch and lifecycle fixtures (``adb_install_*``, ``am_start_w_*``,
 ``launch_*``, ``pidof_after_crash_on_launch``, ``lifecycle_*``,
-``resolve_activity_launcher_scaffold``, and ``package_list_uid_user_owner``
-with its twins) first build the compose scaffold's APKs in a temporary copy,
+``resolve_activity_launcher_scaffold``, ``resolve_activity_component_*``, and
+``package_list_uid_user_owner`` with its twins) first build the compose scaffold's APKs in a temporary copy,
 so they need ``gradle`` on PATH, ANDROID_HOME and a JDK 17 (JAVA_HOME). They
 install and uninstall ``com.example.composefixture`` and
 ``com.example.composefixture.other``, losing whatever data those two packages
@@ -5075,6 +5075,52 @@ _CRASH_ON_LAUNCH = f"{COMPOSE_PACKAGE}/.CrashOnLaunchActivity"
 _DEFAULT_ACTIVITY = f"{COMPOSE_PACKAGE}/.DefaultActivity"
 _OTHER_CRASH_ON_LAUNCH = f"{OTHER_PACKAGE}/{COMPOSE_PACKAGE}.CrashOnLaunchActivity"
 _START_PROC_RE = re.compile(r"Start proc (\d+):([^/\s]+)/")
+
+
+def _component_of_scaffold(component: str, answer: str):
+    """resolve-activity given a whole ``package/class`` of the scaffold, installed alone.
+
+    ``answer`` is the line the capture must hold: the component the package
+    manager names, or ``No activity found``.
+    """
+
+    def capture(_scratch: Path, serial: str, extra: dict) -> Capture:
+        _scaffold_installed(serial)
+        extra["apk"] = f"{SCAFFOLD_APK}: {_APK_DESCRIPTIONS[SCAFFOLD_APK]}"
+        resolved = _resolve_launcher(serial, component)
+        if resolved.returncode != 0 or answer not in resolved.stdout.splitlines():
+            raise CaptureError(
+                f"expected {answer!r} on a line of its own: exit {resolved.returncode}, "
+                f"{resolved.text.strip()!r}"
+            )
+        return resolved
+
+    return capture
+
+
+# A whole component in place of a package (``app_launcher --launch pkg/.Class``):
+# the asked component, and the line the package manager answers with.
+_COMPONENT_CASES = (
+    ("scaffold", _DEFAULT_ACTIVITY, _DEFAULT_ACTIVITY, "the scaffold's launcher activity"),
+    (
+        "full_class",
+        f"{COMPOSE_PACKAGE}/{COMPOSE_PACKAGE}.DefaultActivity",
+        _DEFAULT_ACTIVITY,
+        "the launcher activity by its full class name, answered in short form",
+    ),
+    (
+        "not_launcher",
+        f"{COMPOSE_PACKAGE}/.TestTagsActivity",
+        f"{COMPOSE_PACKAGE}/.TestTagsActivity",
+        "an exported activity with no launcher filter: the category is not applied",
+    ),
+    (
+        "missing",
+        f"{COMPOSE_PACKAGE}/.NoSuchActivity",
+        "No activity found",
+        "a class the package does not have",
+    ),
+)
 
 
 def _am_start(serial: str, component: str, *, wait: bool = True) -> Capture:
@@ -10484,6 +10530,34 @@ FIXTURES: list[Fixture] = [
         record_both_streams=True,
         timeout=600,
     ),
+    *[
+        Fixture(
+            name=f"resolve_activity_component_{case}",
+            emulator_only=True,
+            args=[
+                "shell",
+                "cmd",
+                "package",
+                "resolve-activity",
+                "--brief",
+                "-c",
+                _LAUNCHER_CATEGORY,
+                component,
+            ],
+            command=(
+                f"adb install {SCAFFOLD_APK} (neither fixture package installed); adb shell cmd "
+                f"package resolve-activity --brief -c {_LAUNCHER_CATEGORY} {component}"
+            ),
+            description=(
+                f"Launcher resolution given a whole component, {what}: what "
+                "`app_launcher --launch <package>/<class>` asks before it starts the class."
+            ),
+            capture_with=_component_of_scaffold(component, answer),
+            record_both_streams=True,
+            timeout=600,
+        )
+        for case, component, answer, what in _COMPONENT_CASES
+    ],
     Fixture(
         name="resolve_activity_no_launcher",
         args=[

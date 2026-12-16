@@ -267,6 +267,42 @@ def test_launcher_lookup_does_not_take_another_package_s_activity(monkeypatch, r
     assert AppLauncher(serial="emulator-5554")._get_launcher_activity("com.example.app") is None
 
 
+def test_launch_takes_a_whole_component_and_starts_the_class_resolved(monkeypatch, recorded):
+    """`--launch <package>/<class>`, the emulator lane's form: resolved, then started."""
+    answers = iter([recorded.text("resolve_activity_component_full_class"), _am_start_ok(recorded)])
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        return _ok(next(answers))
+
+    monkeypatch.setattr(app_launcher.adb_exec.subprocess, "run", fake_run)
+
+    success, message, _report = AppLauncher(serial="emulator-5554").launch(
+        f"{SCAFFOLD}/{SCAFFOLD}.DefaultActivity"
+    )
+
+    assert success is True, message
+    assert calls[1][calls[1].index("-n") + 1] == f"{SCAFFOLD}/.DefaultActivity"
+
+
+def test_launch_of_a_missing_class_says_so_before_starting_anything(monkeypatch, recorded):
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        return _ok(recorded.text("resolve_activity_component_missing"))
+
+    monkeypatch.setattr(app_launcher.adb_exec.subprocess, "run", fake_run)
+
+    success, message, _report = AppLauncher(serial="emulator-5554").launch(
+        f"{SCAFFOLD}/.NoSuchActivity"
+    )
+
+    assert success is False and "Could not find" in message
+    assert len(calls) == 1 and "am" not in calls[0]
+
+
 # --- install: the recorded shape, both streams kept -------------------------
 
 

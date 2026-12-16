@@ -93,6 +93,10 @@ DEVICE_OPS_FIXTURES = (
     "package_list_uid_user_secondary",
     "resolve_activity_launcher_scaffold",
     "resolve_activity_no_launcher",
+    "resolve_activity_component_scaffold",
+    "resolve_activity_component_full_class",
+    "resolve_activity_component_not_launcher",
+    "resolve_activity_component_missing",
 )
 
 
@@ -549,6 +553,46 @@ def test_a_component_of_another_package_is_not_taken_as_the_launcher(adb):
     adb(_replayed("emulator-api35", "resolve_activity_launcher_scaffold"))
 
     assert app_ops.resolve_launcher(SERIAL, f"{PACKAGE}.other").component is None
+
+
+# A whole component in place of a package, as `app_launcher --launch pkg/.Class`
+# passes it: the package manager resolves that class whatever its category and
+# answers in short form, or `No activity found`.
+COMPONENT_CASES = (
+    ("resolve_activity_component_scaffold", f"{PACKAGE}/.DefaultActivity", ".DefaultActivity"),
+    (
+        "resolve_activity_component_full_class",
+        f"{PACKAGE}/{PACKAGE}.DefaultActivity",
+        ".DefaultActivity",
+    ),
+    (
+        "resolve_activity_component_not_launcher",
+        f"{PACKAGE}/.TestTagsActivity",
+        ".TestTagsActivity",
+    ),
+    ("resolve_activity_component_missing", f"{PACKAGE}/.NoSuchActivity", None),
+)
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+@pytest.mark.parametrize(("name", "asked", "short_class"), COMPONENT_CASES)
+def test_a_whole_component_resolves_to_the_class_the_package_manager_names(
+    adb, profile, name, asked, short_class
+):
+    assert _entry(profile, name)["command"].endswith(f" {asked}")
+    fake = adb(_replayed(profile, name))
+
+    resolution = app_ops.resolve_launcher(SERIAL, asked)
+
+    assert resolution.component == (f"{PACKAGE}/{short_class}" if short_class else None)
+    assert fake.calls[0][-1] == asked
+
+
+def test_a_whole_component_answered_in_another_package_is_not_taken(adb):
+    """Control: the recorded answer, asked for under another package's name."""
+    adb(_replayed("emulator-api35", "resolve_activity_component_scaffold"))
+
+    assert app_ops.resolve_launcher(SERIAL, f"{PACKAGE}.other/.DefaultActivity").component is None
 
 
 def test_the_header_line_alone_is_not_a_component(recorded):
