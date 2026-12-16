@@ -578,6 +578,9 @@ KNOWN_UNQUOTED: tuple[Expectation, ...] = ()
 # KNOWN_UNQUOTED and by the call-count floor above.
 QUOTED_ENUMERATION_FILES = frozenset(
     {
+        # app_launcher's launch and launcher lookup moved here in v0.11.0, with
+        # the three device operations `build_and_test --run` stands on.
+        "common/app_ops.py",
         "app_launcher.py",
         "app_state_capture.py",
         "appearance.py",
@@ -594,14 +597,21 @@ QUOTED_ENUMERATION_FILES = frozenset(
 # numeric exemptions; nothing about them changed.
 KNOWN_QUOTED: tuple[Expectation, ...] = (
     Expectation(
-        "app_launcher.py", "launch", QUOTED, "quote_for_device_shell(component), *extra_args"
+        "common/app_ops.py",
+        "launch_activity",
+        QUOTED,
+        "*pinned, quote_for_device_shell(component), *extra_args",
+    ),
+    Expectation("common/app_ops.py", "resolve_launcher", QUOTED, "quote_for_device_shell(package)"),
+    Expectation(
+        "common/app_ops.py",
+        "package_uid_for_user",
+        QUOTED,
+        "quote_for_device_shell(str(user)), quote_for_device_shell(package)",
     ),
     Expectation("app_launcher.py", "terminate", QUOTED, "quote_for_device_shell(package_name)"),
     Expectation("app_launcher.py", "open_url", QUOTED, "quote_for_device_shell(url)"),
     Expectation("app_launcher.py", "get_state", QUOTED, "quote_for_device_shell(package_name)"),
-    Expectation(
-        "app_launcher.py", "_get_launcher_activity", QUOTED, "quote_for_device_shell(package_name)"
-    ),
     # Twice in one function -- `dumpsys package <pkg>` and `pidof <pkg>`. The
     # comparison counts, so losing one of the pair is still reported.
     Expectation(

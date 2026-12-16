@@ -1326,11 +1326,12 @@ def _serial_refusal(serial: str | None, selected: list[GradleFixture]) -> str | 
     one respect: an ``ANDROID_SERIAL`` already in the shell does not count.
     The serial is required on the command line, so what a run targets is in
     the command that started it rather than in whatever terminal it came from.
+    Like it, it reads the serial alone (``emulator-<port>``, nothing else).
     """
     needing = sorted(f.name for f in selected if f.android_serial == SERIAL_FROM_ARGS)
     if not needing:
         return None
-    if serial and serial.startswith("emulator-"):
+    if serial and re.fullmatch(r"emulator-\d+", serial):
         return None
     shown = repr(serial) if serial else "not given"
     return (

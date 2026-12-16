@@ -40,20 +40,31 @@ def test_parse_adb_devices_extracts_records(recorded):
 
 
 def test_a_hardware_serial_is_typed_as_a_device_not_an_emulator(recorded):
-    """`type` is read off the serial alone, so only the serial is substituted.
+    """The handset in adb_devices_handset_first (its serial redacted), and the emulators after it.
 
-    No `adb devices -l` listing with a handset attached is recorded (and a real
-    one carries somebody's device serial), but the classification rule reads
-    nothing else: the recorded line is used verbatim apart from the field under
-    test. Emulator-vs-device is what the shutdown path keys off, so it needs
-    coverage rather than deletion.
+    Emulator-vs-device is what the shutdown path keys off, so it needs coverage
+    rather than deletion.
     """
-    listing = recorded.text("adb_devices_single").replace("emulator-5554", "98ZZ1FFBA00000")
-    devices = device_list.parse_adb_devices(listing)
+    devices = device_list.parse_adb_devices(recorded.text("adb_devices_handset_first"))
 
-    assert len(devices) == 1
-    assert devices[0]["serial"] == "98ZZ1FFBA00000"
-    assert devices[0]["type"] == "device"
+    assert [d["type"] for d in devices] == ["device"] + ["emulator"] * (len(devices) - 1)
+    assert devices[0]["serial"] == "SERIALREDACTED"
+
+
+@pytest.mark.parametrize(
+    ("serial", "usb"), [("emulator-office:5555", False), ("emulator-5554", True)]
+)
+def test_a_phone_named_like_an_emulator_is_typed_a_device(recorded, serial, usb):
+    """Control: the recorded handset row renamed -- a TCP host, or a USB serial -- as none is recorded."""
+    phone = recorded.lines("adb_devices_handset_first")[1]
+    renamed = phone.replace("SERIALREDACTED", serial, 1)
+    if not usb:
+        renamed = " ".join(word for word in renamed.split() if not word.startswith("usb:"))
+    assert renamed.split()[0] == serial and ("usb:" in renamed) is usb
+
+    (device,) = device_list.parse_adb_devices("List of devices attached\n" + renamed + "\n")
+
+    assert device["type"] == "device"
 
 
 def test_parse_adb_devices_skips_the_header(recorded):

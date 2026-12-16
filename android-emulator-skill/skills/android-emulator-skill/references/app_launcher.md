@@ -5,11 +5,16 @@ App lifecycle management
 Its flags and its one-line entry are in [SKILL.md](../SKILL.md); this file is the
 detail: what each mode does, what it prints, and how it fails.
 
-- Launch apps by package name. `--launch` **waits for the activity to be
-  displayed** (`am start -W`) and fails if the system reports anything but
-  `Status: ok`, so the next command maps the app's screen rather than
-  whatever was still in front. The message reports the activity that came up
-  and how long it took.
+- Launch apps by package name. `--launch` **waits for Android's launch report**
+  (`am start -W`) and fails unless it exits 0 with `Status: ok`. `Status: ok`
+  means Android accepted the launch, not that the app is on screen or still
+  running: an activity that throws in `onCreate` reports it too, with no
+  `TotalTime`. A caller that needs the app's screen in front checks for it
+  separately. The message names the activity Android reported and its
+  `TotalTime`, or says there was none.
+- `--install` passes `-r` and reports adb's own reason when the package manager
+  refuses the APK (`INSTALL_FAILED_...`), from stderr's last line. It never
+  downgrades (`-d`) or uninstalls first.
 - Terminate apps
 - Install/uninstall APKs
 - Deep link navigation. `--open-url` waits the same way `--launch` does and

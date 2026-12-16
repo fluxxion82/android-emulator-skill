@@ -49,6 +49,9 @@ def _noop_sleep(_seconds: float) -> None:
     """No-op replacement for time.sleep so restart tests don't actually wait."""
 
 
+SCAFFOLD = "com.example.composefixture"
+
+
 # --- parse_extras (pure) ---------------------------------------------------
 
 
@@ -194,13 +197,14 @@ def test_restart_aborts_when_terminate_fails(monkeypatch):
 # --- bounding: no adb call may go out unbounded ----------------------------
 
 
-def test_every_lifecycle_call_is_bounded(monkeypatch):
+def test_every_lifecycle_call_is_bounded(monkeypatch, recorded):
     """An unbounded adb call wedges the connection for whatever runs next."""
     seen: list[dict] = []
+    installed = recorded.text("adb_install_replace")
 
     def fake_run(cmd, **kwargs):
         seen.append(kwargs)
-        return _ok("Success\n")
+        return _ok(installed)
 
     monkeypatch.setattr(app_launcher.adb_exec.subprocess, "run", fake_run)
 
@@ -215,13 +219,14 @@ def test_every_lifecycle_call_is_bounded(monkeypatch):
     assert all(kwargs.get("timeout") for kwargs in seen), "an adb call went out unbounded"
 
 
-def test_install_gets_its_own_budget_rather_than_the_default(monkeypatch):
+def test_install_gets_its_own_budget_rather_than_the_default(monkeypatch, recorded):
     """Streaming and verifying an APK routinely outlasts the 30s default."""
     seen: list[dict] = []
+    installed = recorded.text("adb_install_replace")
 
     def fake_run(cmd, **kwargs):
         seen.append(kwargs)
-        return _ok("Success\n")
+        return _ok(installed)
 
     monkeypatch.setattr(app_launcher.adb_exec.subprocess, "run", fake_run)
 
@@ -234,45 +239,122 @@ def test_install_gets_its_own_budget_rather_than_the_default(monkeypatch):
 # --- launcher activity resolution ------------------------------------------
 
 
-def test_launcher_activity_parsed_from_recorded_resolve_activity(recorded):
-    """The answer is the single component on the last non-blank line.
-
-    Asserted against recorded `cmd package resolve-activity --brief` output
-    rather than an imagined format.
-    """
-    fixture = recorded.text("resolve_activity_launcher")
-    assert AppLauncher._parse_resolved_component(fixture) == "com.android.settings/.Settings"
-
-
-@pytest.mark.parametrize(
-    "output",
-    [
-        "",
-        "No activity found\n",
-        "priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true\n",
-    ],
-)
-def test_launcher_activity_none_when_nothing_resolves(output):
-    """Anything that is not a bare component must not be passed off as one."""
-    assert AppLauncher._parse_resolved_component(output) is None
-
-
 def test_launcher_activity_asks_the_package_manager_not_pm_dump(monkeypatch, recorded):
     captured: list[list[str]] = []
 
     def fake_run(cmd, **kwargs):
         captured.append(cmd)
-        return _ok(recorded.text("resolve_activity_launcher"))
+        return _ok(recorded.text("resolve_activity_launcher_scaffold"))
 
     monkeypatch.setattr(app_launcher.adb_exec.subprocess, "run", fake_run)
 
-    activity = AppLauncher(serial="emulator-5554")._get_launcher_activity("com.example.app")
+    activity = AppLauncher(serial="emulator-5554")._get_launcher_activity(SCAFFOLD)
 
-    assert activity == "com.android.settings/.Settings"
+    assert activity == f"{SCAFFOLD}/.DefaultActivity"
     cmd = captured[0]
     assert "resolve-activity" in cmd and "--brief" in cmd
     assert "android.intent.category.LAUNCHER" in cmd
     assert "dump" not in cmd, "reverted to grepping `pm dump`"
+
+
+def test_launcher_lookup_does_not_take_another_package_s_activity(monkeypatch, recorded):
+    monkeypatch.setattr(
+        app_launcher.adb_exec.subprocess,
+        "run",
+        lambda cmd, **kwargs: _ok(recorded.text("resolve_activity_launcher_scaffold")),
+    )
+
+    assert AppLauncher(serial="emulator-5554")._get_launcher_activity("com.example.app") is None
+
+
+# --- install: the recorded shape, both streams kept -------------------------
+
+
+def _install_answer(recorded, name: str):
+    entry = next(e for e in recorded.manifest["fixtures"] if e["name"] == name)
+    stderr = recorded.text(f"{name}_stderr") if entry["stderr_bytes"] else ""
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, entry["exit_status"], recorded.text(name), stderr)
+
+    return fake_run, calls
+
+
+def test_install_reads_the_recorded_success(monkeypatch, recorded):
+    fake_run, calls = _install_answer(recorded, "adb_install_replace")
+    monkeypatch.setattr(app_launcher.adb_exec.subprocess, "run", fake_run)
+
+    success, message = AppLauncher(serial="emulator-5554").install("app-debug.apk")
+
+    assert (success, message) == (True, "Installed: app-debug.apk")
+    assert calls == [["adb", "-s", "emulator-5554", "install", "-r", "app-debug.apk"]]
+
+
+def test_a_refused_install_names_adb_s_own_reason(monkeypatch, recorded):
+    fake_run, _calls = _install_answer(recorded, "adb_install_other_signer")
+    monkeypatch.setattr(app_launcher.adb_exec.subprocess, "run", fake_run)
+    reason = [ln for ln in recorded.lines("adb_install_other_signer_stderr") if ln.strip()][-1]
+
+    success, message = AppLauncher(serial="emulator-5554").install("app-debug-other-signer.apk")
+
+    assert success is False
+    assert message == f"Install failed: {reason.strip()}"
+
+
+def _timing_out(cmd, **kwargs):
+    raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+
+
+@pytest.mark.parametrize(
+    ("call", "budget"),
+    [
+        (lambda launcher: launcher.install("app-debug.apk"), "300"),
+        (lambda launcher: launcher.launch(SCAFFOLD, activity=".DefaultActivity"), "30"),
+        (lambda launcher: launcher.launch(SCAFFOLD), "30"),
+    ],
+    ids=["install", "launch", "launcher-lookup"],
+)
+def test_a_call_that_timed_out_raises_the_timeout_for_main_to_report(monkeypatch, call, budget):
+    """As before the move: a stalled package manager is not "no launcher" or "install failed"."""
+    monkeypatch.setattr(app_launcher.adb_exec.subprocess, "run", _timing_out)
+
+    with pytest.raises(app_launcher.adb_exec.AdbTimeoutError) as raised:
+        call(AppLauncher(serial="emulator-5554"))
+    assert f"did not finish within {budget}" in str(raised.value)
+
+
+def test_a_launch_that_exits_nonzero_fails_whatever_its_report_says(monkeypatch, recorded):
+    """Control: the recorded pinned launch with its exit status changed to 1 (not recorded)."""
+    report = recorded.text("am_start_w_user_current")
+    assert "Status: ok" in report
+    monkeypatch.setattr(
+        app_launcher.adb_exec.subprocess,
+        "run",
+        lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, 1, report, ""),
+    )
+
+    success, message, _report = AppLauncher(serial="emulator-5554").launch(
+        SCAFFOLD, activity=".DefaultActivity"
+    )
+
+    assert success is False
+    assert "exited 1" in message
+
+
+def test_a_launch_says_android_accepted_it_not_that_it_was_displayed(monkeypatch, recorded):
+    """`Status: ok` is Android accepting the launch: a crash on launch reports it too (A6)."""
+    crashed = recorded.text("am_start_w_crash_on_launch")
+    monkeypatch.setattr(app_launcher.adb_exec.subprocess, "run", lambda cmd, **kwargs: _ok(crashed))
+
+    success, message, report = AppLauncher(serial="emulator-5554").launch(
+        SCAFFOLD, activity=".CrashOnLaunchActivity"
+    )
+
+    assert success is True and report["status"] == "ok"
+    assert "displayed" not in message
+    assert "accepted" in message and "no TotalTime" in message
 
 
 # --- device-level failures reach the CLI boundary, not the user's terminal --
@@ -392,7 +474,9 @@ def test_the_success_shape_of_every_action_mode_is_unchanged(
 ):
     """The negative control: the JSON a working run prints must not have moved."""
     monkeypatch.setattr(
-        app_launcher.adb_exec.subprocess, "run", _launch_aware(recorded, other="Success\n")
+        app_launcher.adb_exec.subprocess,
+        "run",
+        _launch_aware(recorded, other=recorded.text("adb_install_replace")),
     )
     monkeypatch.setattr(app_launcher.time, "sleep", _noop_sleep)
 

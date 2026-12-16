@@ -521,7 +521,9 @@ def _fatal(records) -> list[logcat.LogRecord]:
 
 
 def test_both_emulator_profiles_recorded_every_run_fixture():
-    assert len(RUN_FIXTURES) == 18
+    # 18 from PR 2; PR 5b added the `-r -t` installs (five, with the unsigned
+    # refusal's stderr) and the launch pinned to the current user.
+    assert len(RUN_FIXTURES) == 24
     for profile in PROFILES:
         names = {e["name"] for e in _profile(profile).manifest["fixtures"]}
         assert not set(RUN_FIXTURES) - names, profile
@@ -529,7 +531,15 @@ def test_both_emulator_profiles_recorded_every_run_fixture():
 
 @pytest.mark.parametrize("profile", PROFILES)
 @pytest.mark.parametrize(
-    "name", ["adb_install_fresh", "adb_install_replace", "adb_install_test_only_with_t"]
+    "name",
+    [
+        "adb_install_fresh",
+        "adb_install_replace",
+        "adb_install_test_only_with_t",
+        "adb_install_rt_fresh",
+        "adb_install_rt_replace",
+        "adb_install_rt_test_only",
+    ],
 )
 def test_a_successful_install_says_success_on_stdout_alone(profile, name):
     entry = _device_entry(profile, name)
@@ -551,6 +561,11 @@ def test_a_successful_install_says_success_on_stdout_alone(profile, name):
             "INSTALL_FAILED_UPDATE_INCOMPATIBLE",
         ),
         ("adb_install_downgrade", "app-debug.apk", "INSTALL_FAILED_VERSION_DOWNGRADE"),
+        (
+            "adb_install_rt_unsigned",
+            "app-release-unsigned.apk",
+            "INSTALL_PARSE_FAILED_NO_CERTIFICATES",
+        ),
     ],
 )
 def test_a_refused_install_names_its_reason_on_stderr_and_exits_1(profile, name, apk, code):
