@@ -21,6 +21,7 @@ import shlex
 
 import pytest
 import record_fixtures as rf
+from conftest import RECORDED_ROOT, RecordedFixtures
 from test_android_health_check import (
     TOOL_OPTIONS_NOTICE,
     VERSION_IN_NOTICE,
@@ -141,6 +142,29 @@ def test_an_emulator_serial_gets_past_the_guard(adb_calls):
     assert adb_calls[0][:3] == ["adb", "-s", EMULATOR]
 
 
+@pytest.mark.parametrize("serial", ["emulator-office:5555", "emulator-5554x", "emulator-"])
+def test_a_serial_that_only_starts_like_an_emulator_is_refused(adb_calls, serial):
+    """`adb connect emulator-office:5555` names a phone `emulator-office:5555`."""
+    assert rf.record(serial, {"run_as_ls_symlink_space"}, "guard") == 2
+    assert adb_calls == []
+
+
+@pytest.mark.parametrize("serial", ["emulator-office:5555", "emulator-5554x", PHONE_SHAPED])
+def test_the_gradle_recorder_refuses_the_same_serials(serial):
+    import record_gradle_fixtures as rg
+
+    needing = [f for f in rg.FIXTURES if f.android_serial == rg.SERIAL_FROM_ARGS]
+    assert needing, "no Gradle fixture needs --serial any more; pick another control"
+    assert rg._serial_refusal(serial, needing[:1]) is not None
+    assert rg._serial_refusal(EMULATOR, needing[:1]) is None
+
+
+def test_the_live_tests_take_only_emulator_port_serials():
+    from conftest import emulator_serials
+
+    assert emulator_serials([EMULATOR, "emulator-office:5555", PHONE_SHAPED]) == [EMULATOR]
+
+
 def test_android_serial_naming_an_emulator_gets_past_the_guard(adb_calls, monkeypatch):
     monkeypatch.setenv("ANDROID_SERIAL", EMULATOR)
     with pytest.raises(_AdbReachedError):
@@ -214,16 +238,20 @@ def test_every_adb_call_of_a_full_run_names_the_resolved_serial(monkeypatch, tmp
     """R1: the whole recorder, every device fixture, the serial from $ANDROID_SERIAL alone.
 
     Each subprocess answers exit 0 with empty output (getprop says 33, so the run
-    starts); most captures then fail, after issuing the commands that lead up
-    to them -- which is what is checked. The steps that write (reboot,
+    starts, and `pm list users` gives its API 33 recording, so a throwaway user
+    can be made); most captures then fail, after issuing the commands that lead
+    up to them -- which is what is checked. The steps that write (reboot,
     create-user, the key event, the window mark) are required to appear, so a
     run that died early cannot pass by issuing nothing.
     """
     calls: list[tuple[list[str], dict | None]] = []
+    users = RecordedFixtures(RECORDED_ROOT / "emulator-api33").text("pm_list_users")
 
     def fake_run(argv, **kwargs):
         calls.append((list(argv), kwargs.get("env")))
         out = "33\n" if "getprop" in argv else ""
+        if argv[-3:] == ["pm", "list", "users"]:
+            out = users
         if not kwargs.get("text"):
             return rf.subprocess.CompletedProcess(argv, 0, out.encode(), b"")
         return rf.subprocess.CompletedProcess(argv, 0, out, "")

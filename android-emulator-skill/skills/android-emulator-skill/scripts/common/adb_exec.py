@@ -140,6 +140,14 @@ class DeviceUnauthorizedError(DeviceError):
     """The device has not accepted this host's USB debugging key."""
 
 
+class SerialRequiredError(DeviceError):
+    """Devices are ready, but none of them is used unless named by its exact serial.
+
+    Not a device-unavailable error: a device is there, and the next move is
+    to name it (exit 1 at the CLI boundary, as for several devices).
+    """
+
+
 @dataclass(frozen=True)
 class AdbResult:
     """Outcome of one adb call.

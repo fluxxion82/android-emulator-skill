@@ -47,6 +47,7 @@ import sys
 
 from common import cli
 from common.adb_exec import run_adb
+from common.device_utils import is_emulator
 from common.env_config import env_int
 from common.sdk_tools import (
     CMDLINE_TOOLS_REMEDY,
@@ -128,7 +129,7 @@ def parse_adb_devices(output: str) -> list[dict]:
                 model = token.split(":", 1)[1]
                 break
 
-        device_type = "emulator" if serial.startswith("emulator-") else "device"
+        device_type = "emulator" if is_emulator(serial, parts[2:]) else "device"
 
         devices.append(
             {

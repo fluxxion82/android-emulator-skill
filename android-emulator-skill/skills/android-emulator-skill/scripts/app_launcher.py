@@ -15,11 +15,11 @@ Key features:
 
 import argparse
 import json as json_lib
-import re
 import sys
 import time
 
-from common import adb_exec, cli
+from common import adb_exec, app_ops, cli
+from common.app_ops import am_start_error, parse_am_start
 from common.device_utils import (
     get_current_activity,
     list_installed_packages,
@@ -36,7 +36,7 @@ RELAUNCH_DELAY_SECONDS = env_float("ANDROID_EMU_RELAUNCH_DELAY_MS", 1000.0) / 10
 # adb_exec default, so it gets its own budget rather than raising that default
 # for every call in the skill. Uninstall touches package-manager state too but
 # moves no bytes, so it needs far less.
-INSTALL_TIMEOUT_SECONDS = 300
+INSTALL_TIMEOUT_SECONDS = app_ops.INSTALL_TIMEOUT_SECONDS
 UNINSTALL_TIMEOUT_SECONDS = 60
 
 
@@ -62,74 +62,7 @@ def parse_extras(pairs: list[str] | None) -> dict[str, str]:
     return extras
 
 
-# The keys `am start -W` reports that this script reads. Recorded in
-# `am_start_wait_settings`; anything else in the output is ignored.
-_AM_START_KEYS = ("status", "activity", "totaltime", "waittime", "launchstate")
-
-# The failure shape, recorded in `am_start_wait_missing`: no `Status:` line at
-# all, `Error type 3` and `Error: Activity class {...} does not exist.` on
-# STDOUT with stderr empty, exit 1. A parser that decides success by the absence
-# of a problem calls that a launch.
-_AM_START_ERROR_PREFIX = "error"
-
-
-def parse_am_start(output: str) -> dict[str, str]:
-    """Read the ``Key: value`` report ``am start -W`` prints when it returns.
-
-    Backed by two recordings, ``am_start_wait_settings`` (success) and
-    ``am_start_wait_missing`` (a class that does not exist), and both carry a
-    trap for a parser written from memory:
-
-    - On success ``Activity:`` names the component that actually came up, which
-      is **not** the one that was requested when the request named an alias:
-      asking for ``com.android.settings/.Settings`` reports
-      ``com.android.settings/.homepage.SettingsHomepageActivity``. So a launch
-      can never be confirmed by comparing those two strings; it is confirmed by
-      ``Status: ok``, and the resolved component is information.
-    - On failure there is **no ``Status:`` line at all** -- just ``Error type 3``
-      and an ``Error:`` line, on stdout. Absence of a status is therefore
-      evidence of failure, never of success, which is why :func:`am_start_error`
-      exists beside this.
-
-    Args:
-        output: stdout from ``am start -W``.
-
-    Returns:
-        The recognised keys, lowercased, mapped to their values.
-    """
-    report: dict[str, str] = {}
-    for line in output.splitlines():
-        key, separator, value = line.strip().partition(":")
-        if not separator:
-            continue
-        name = key.strip().lower()
-        if name in _AM_START_KEYS:
-            report[name] = value.strip()
-    return report
-
-
-def am_start_error(output: str) -> str | None:
-    """The ``Error:`` line ``am start`` printed, if it printed one.
-
-    On stdout, because that is where the recording puts it: the missing-activity
-    capture has 172 bytes on stdout and zero on stderr, so a caller reading
-    stderr to find out what went wrong finds nothing at all.
-
-    Args:
-        output: stdout from ``am start``.
-
-    Returns:
-        The first ``Error:`` line, stripped, or None.
-    """
-    for line in output.splitlines():
-        stripped = line.strip()
-        key, separator, value = stripped.partition(":")
-        if separator and key.strip().lower() == _AM_START_ERROR_PREFIX:
-            return value.strip()
-    return None
-
-
-def _launch_failure(package_name: str, component: str, output: str) -> str:
+def _launch_failure(package_name: str, component: str, call: app_ops.AdbCall) -> str:
     """One failure message for a launch that did not put the activity in front.
 
     Built the same way whether `am start` exited non-zero or merely failed to
@@ -139,12 +72,18 @@ def _launch_failure(package_name: str, component: str, output: str) -> str:
     Args:
         package_name: The package that was asked for.
         component: The component that was asked for.
-        output: stdout from `am start`.
+        call: The `am start` call as it went.
 
     Returns:
         The failure text, carrying the device's own diagnostic and a remedy.
     """
-    detail = am_start_error(output) or f"no `Status: ok` in the report ({output.strip()[:200]!r})"
+    output = call.stdout.strip()[:200]
+    said = call.stderr.strip()[:200] or output
+    detail = am_start_error(call.stdout) or (
+        f"`am start` exited {call.returncode} ({said!r})."
+        if call.returncode != 0
+        else f"no `Status: ok` in the report ({output!r})"
+    )
     return (
         f"Launch failed: {detail} Asked for {component}; check the activity exists and is "
         f"exported (`adb shell cmd package resolve-activity --brief {package_name}`), and "
@@ -166,7 +105,7 @@ class AppLauncher:
         extras: dict[str, str] | None = None,
     ) -> tuple:
         """
-        Launch app by package name, and wait for it to be displayed.
+        Launch app by package name, and wait for Android's launch report.
 
         Args:
             package_name: App package name (e.g., "com.example.app")
@@ -176,9 +115,9 @@ class AppLauncher:
 
         Returns:
             ``(success, message, report)``. ``report`` is what ``am start -W``
-            said, parsed -- chiefly ``activity``, the component that actually
-            came to the front, which is not the requested one when the request
-            named an alias. A caller that has to verify the right screen is in
+            said, parsed -- chiefly ``activity``, the component Android
+            reported, which is not the requested one when the request named an
+            alias. A caller that has to verify the right screen is in
             front needs that resolved name, and prose is not a place to keep it.
         """
         try:
@@ -198,68 +137,40 @@ class AppLauncher:
             # Build activity component name
             component = f"{package_name}/{activity}" if "/" not in activity else activity
 
-            # Build intent string extras as "--es KEY VALUE" pairs.
-            #
-            # Every part is quoted for the shell running ON THE DEVICE: adb
-            # joins the host argv into one string and the device's `sh -c`
-            # re-parses it (common/device_utils.py:84-91). An extra value
-            # carrying a space, `&` or `;` otherwise splits the command --
-            # `--args note=a b` became two arguments and `--args x=a;id` ran
-            # `id` on the device.
-            extra_args = [
-                quote_for_device_shell(part)
-                for key, value in (extras or {}).items()
-                for part in ("--es", key, value)
-            ]
+            # Launch the activity and WAIT for it (`am start -W`, the whole of
+            # E1): without -W `am start` returns as soon as the intent is
+            # dispatched, and a caller that maps the screen next dumps whatever
+            # is still in front. common.app_ops quotes every part for the
+            # device's shell and keeps both streams, the status and whether a
+            # result came back at all.
+            result = app_ops.launch_activity(self.serial, component, extras=extras)
 
-            # Launch the activity and WAIT for it to be displayed.
-            #
-            # `-W` is the whole of E1. Without it `am start` returns as soon as
-            # the intent is dispatched, so a caller that maps the screen next
-            # dumps whatever is still in front -- the launcher, or a splash. On
-            # a hosted emulator that is a coin flip: the e2e test saw 2
-            # interactive elements on a 7-control Compose screen and blamed the
-            # mapper. The wait is bounded by run_adb's own timeout, so a launch
-            # that never completes still returns rather than hanging.
-            result = adb_exec.run_adb(
-                "shell",
-                self.serial,
-                "am",
-                "start",
-                "-W",
-                "-n",
-                quote_for_device_shell(component),
-                "-a",
-                "android.intent.action.MAIN",
-                *extra_args,
-                check=True,
-            )
+            # A launch that timed out raises, as before, for main() to print
+            # the timeout and its remedy.
+            result.call.raise_if_no_answer()
 
-            report = parse_am_start(result.stdout)
-            status = (report.get("status") or "").lower()
-
-            # Success is `Status: ok` and nothing else. The recorded failure has
-            # no `Status:` line at all, so "no status" is the failure shape and
-            # not a quiet success -- which is what treating the parser as inert
-            # made it.
-            if status != "ok":
-                return False, _launch_failure(package_name, component, result.stdout), report
+            # Success is exit 0 and `Status: ok`, nothing else: the recorded
+            # failure has no `Status:` line at all (am_start_wait_missing).
+            # `Status: ok` is Android accepting the launch -- both crash-on-launch
+            # recordings say it, with no TotalTime -- not the activity being
+            # displayed.
+            if not result.accepted:
+                return False, _launch_failure(package_name, component, result.call), result.report
 
             # `Activity:` is the component that actually came up, which for an
             # alias is not the one that was asked for. Reported, never compared.
-            displayed = report.get("activity") or component
-            timing = f" in {report['totaltime']}ms" if "totaltime" in report else ""
-            return True, f"Launched: {package_name} ({displayed} displayed{timing})", report
+            reported = result.reported or component
+            timing = (
+                f"TotalTime {result.report['totaltime']}ms"
+                if "totaltime" in result.report
+                else "no TotalTime reported"
+            )
+            return (
+                True,
+                f"Launched: {package_name} (Android accepted {reported}; {timing})",
+                result.report,
+            )
 
-        except adb_exec.AdbCommandError as e:
-            # `am start` exits non-zero for a component that does not resolve,
-            # and puts the whole diagnostic on STDOUT with stderr empty. The
-            # same failure message is built from it as for a bad report, so the
-            # remedy does not depend on which way the failure arrived.
-            stdout = getattr(getattr(e, "result", None), "stdout", "") or ""
-            if am_start_error(stdout):
-                return False, _launch_failure(package_name, component, stdout), {}
-            return False, f"Launch failed: {e}", {}
         except adb_exec.AdbError:
             # The command never reached a device (ambiguous target, wrong
             # serial, offline, unauthorized). That is not "the launch failed";
@@ -336,27 +247,18 @@ class AppLauncher:
         Returns:
             (success, message) tuple
         """
-        try:
-            install_args = ["-r", apk_path] if replace else [apk_path]
-            # adb names the path in its own error line (`adb: failed to stat
-            # <path>: ...`, recorded: adb_install_missing_apk_echo_stderr), so a
-            # path that says "device ... not found" reads as a lost device:
-            # one `get-state` confirms it first.
-            result = adb_exec.run_adb(
-                "install",
-                self.serial,
-                *install_args,
-                timeout=INSTALL_TIMEOUT_SECONDS,
-                check=True,
-                confirm_device_errors=True,
-            )
-
-            if "Success" in result.stdout:
-                return True, f"Installed: {apk_path}"
-            return False, f"Install failed: {result.stdout}"
-
-        except adb_exec.AdbCommandError as e:
-            return False, f"Install failed: {e}"
+        # adb names the path in its own error line (`adb: failed to stat <path>`,
+        # recorded: adb_install_missing_apk_echo_stderr), so a path that says
+        # "device ... not found" reads as a lost device: common.app_ops puts it
+        # to one `get-state` first. Success is the recorded shape -- exit 0 and
+        # `Success` as stdout's last line -- not a substring.
+        result = app_ops.install_apk(
+            self.serial, apk_path, replace=replace, timeout=INSTALL_TIMEOUT_SECONDS
+        )
+        result.call.raise_if_no_answer()
+        if result.installed:
+            return True, f"Installed: {apk_path}"
+        return False, f"Install failed: {result.reason}"
 
     def uninstall(self, package_name: str) -> tuple:
         """
@@ -551,38 +453,11 @@ class AppLauncher:
         if package_name == "com.android.settings":
             return ".Settings"
 
-        result = adb_exec.run_adb(
-            "shell",
-            self.serial,
-            "cmd",
-            "package",
-            "resolve-activity",
-            "--brief",
-            "-c",
-            "android.intent.category.LAUNCHER",
-            quote_for_device_shell(package_name),
-        )
-
-        return self._parse_resolved_component(result.stdout)
-
-    @staticmethod
-    def _parse_resolved_component(output: str) -> str | None:
-        """Pull the ``package/activity`` component out of resolve-activity output.
-
-        Anything that is not a bare component -- ``No activity found``, the
-        ``priority=...`` header line -- yields None rather than a plausible
-        looking fragment.
-
-        Args:
-            output: stdout from ``cmd package resolve-activity --brief``
-
-        Returns:
-            The component, or None when the output names no activity.
-        """
-        for line in reversed([ln.strip() for ln in output.splitlines() if ln.strip()]):
-            if re.fullmatch(r"[\w.]+/[\w.$]+", line):
-                return line
-        return None
+        resolution = app_ops.resolve_launcher(self.serial, package_name)
+        # A lookup that timed out is not "no launcher": raised, as before, for
+        # main() to print the timeout and its remedy.
+        resolution.call.raise_if_no_answer()
+        return resolution.component
 
 
 # What to do about a failed operation. The message names the operation and

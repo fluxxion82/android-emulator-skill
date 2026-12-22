@@ -46,7 +46,7 @@ import xml.etree.ElementTree as ET
 
 from common import cli
 from common.adb_exec import AdbError, DeviceError
-from common.device_utils import get_connected_devices, resolve_device_identifier
+from common.device_utils import get_connected_devices, is_emulator, resolve_device_identifier
 from common.emu_console import run_emu
 from common.env_config import env_float
 
@@ -231,8 +231,10 @@ class LocationManager:
         Returns:
             None if the target is an emulator (or cannot be confirmed offline),
             otherwise an error message explaining the physical-device path.
+            A serial that is ``emulator-<port>`` is taken at its word, with
+            device_utils.is_emulator's stated limit.
         """
-        if self.serial and self.serial.startswith("emulator-"):
+        if self.serial and is_emulator(self.serial):
             return None
 
         try:

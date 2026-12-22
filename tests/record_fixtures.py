@@ -82,11 +82,14 @@ Requires a booted device or emulator. Re-run after an Android version bump and
 commit the diff: a fixture that changes shape is exactly the signal you want.
 
 The install, launch and lifecycle fixtures (``adb_install_*``, ``am_start_w_*``,
-``launch_*``, ``pidof_after_crash_on_launch``, ``lifecycle_*``) first build the
-compose scaffold's APKs in a temporary copy, so they need ``gradle`` on PATH,
-ANDROID_HOME and a JDK 17 (JAVA_HOME). They install and uninstall
-``com.example.composefixture`` and ``com.example.composefixture.other`` and
-leave the scaffold's debug APK installed::
+``launch_*``, ``pidof_after_crash_on_launch``, ``lifecycle_*``,
+``resolve_activity_launcher_scaffold``, ``resolve_activity_component_*``, and
+``package_list_uid_user_owner`` with its twins) first build the compose scaffold's APKs in a temporary copy,
+so they need ``gradle`` on PATH, ANDROID_HOME and a JDK 17 (JAVA_HOME). They
+install and uninstall ``com.example.composefixture`` and
+``com.example.composefixture.other``, losing whatever data those two packages
+held on the device, and leave the scaffold's debug APK installed. All of them
+are emulator only; record them on an emulator kept for the purpose::
 
     ANDROID_HOME=~/Library/Android/sdk JAVA_HOME=$(/usr/libexec/java_home -v 17) \
         python tests/record_fixtures.py --serial emulator-5554 --only adb_install_fresh
@@ -2200,13 +2203,8 @@ def _package_uids_two_users(_scratch: Path, serial: str, extra: dict) -> Capture
     the listing names one uid again (measured: removal settles within seconds).
     Only for an emulator (`emulator_only`).
     """
-    created = _run(["shell", "pm", "create-user", "u5-fixture-tmp"], serial, timeout=60)
-    match = re.search(r"created user id (\d+)", created.text)
-    if created.returncode != 0 or match is None:
-        raise CaptureError(f"pm create-user failed: {created.text.strip()!r}")
-    user = match.group(1)
     listing_args = ["shell", "cmd", "package", "list", "packages", "-U", COMPOSE_PACKAGE]
-    try:
+    with _throwaway_user(serial, "u5-fixture-tmp") as user:
         installed = _run(
             ["shell", "pm", "install-existing", "--user", user, COMPOSE_PACKAGE], serial, timeout=60
         )
@@ -2215,10 +2213,9 @@ def _package_uids_two_users(_scratch: Path, serial: str, extra: dict) -> Capture
         capture = _run(listing_args, serial, timeout=15)
         if "," not in capture.text:
             raise CaptureError(f"expected one uid per user, got {capture.text.strip()!r}")
-    finally:
-        _run(["shell", "pm", "remove-user", user], serial, timeout=60)
     for _ in range(15):
-        if "," not in _run(listing_args, serial, timeout=15).text:
+        settled = _run(listing_args, serial, timeout=15)
+        if settled.returncode == 0 and "," not in settled.text:
             break
         time.sleep(1)
     else:
@@ -3517,6 +3514,18 @@ def _jank_scenario(name: str) -> Callable[[str, dict], bytes]:
 # `adb connect` host:port, an mDNS name -- belongs to somebody's hardware and is
 # not ours to publish.
 _EMULATOR_SERIAL_RE = re.compile(r"emulator-\d+")
+
+
+def _is_emulator_row(fields: list[str]) -> bool:
+    """An ``adb devices -l`` row that is an emulator's: ``emulator-<port>``, no ``usb:`` transport.
+
+    The recorder's copy of device_utils.is_emulator, for rows it has whole.
+    """
+    return bool(_EMULATOR_SERIAL_RE.fullmatch(fields[0])) and not any(
+        field.startswith("usb:") for field in fields[1:]
+    )
+
+
 SERIAL_REDACTED = "SERIALREDACTED"
 
 
@@ -3534,7 +3543,7 @@ def _redact_serials(text: str) -> str:
         if (
             fields
             and not line.startswith(("List of devices", "*"))
-            and not _EMULATOR_SERIAL_RE.fullmatch(fields[0])
+            and not _is_emulator_row(fields)
         ):
             line = line.replace(fields[0], SERIAL_REDACTED, 1)
         out.append(line)
@@ -3548,6 +3557,30 @@ def _device_rows(text: str) -> list[list[str]]:
         for line in text.splitlines()
         if line.split() and not line.startswith(("List of devices", "*"))
     ]
+
+
+def _handset_listed_first(text: str) -> str:
+    """Redact the serials; refuse anything but a ready USB phone, then two or more ready emulators.
+
+    adb_devices_handset_first exists for that order: `adb devices` puts a
+    USB phone first, so taking the first ready row would pick it.
+    tests/test_app_ops.py reads row 0 as the phone and every other row as a
+    ready emulator, and needs one emulator beside the phone, and several.
+    """
+    text = _redact_serials(text)
+    rows = _device_rows(text)
+    shown = [row[:2] for row in rows]
+    phone = rows[0] if rows else []
+    if phone[:2] != [SERIAL_REDACTED, "device"] or not any(t.startswith("usb:") for t in phone):
+        raise CaptureError(f"the first row is not a ready USB phone: {shown}")
+    others = rows[1:]
+    if len(others) < 2 or not all(
+        row[1:2] == ["device"] and _is_emulator_row(row) for row in others
+    ):
+        raise CaptureError(
+            f"after the phone the listing must hold ready emulators only, two or more: {shown}"
+        )
+    return text
 
 
 def _exactly_one_device(text: str) -> str:
@@ -3956,17 +3989,88 @@ def _view_ticker_with_animations_off(_scratch: Path, serial: str) -> None:
     time.sleep(1)
 
 
-def _users_listed(serial: str) -> str:
-    return _run(["shell", "pm", "list", "users"], serial, timeout=15).text
+def _user_rows(serial: str) -> dict[str, str]:
+    """``pm list users`` as ``{id: name}``, from a listing that names user 0.
+
+    Anything else -- a call that failed, a device error, an empty answer -- is
+    refused rather than read as "that user is gone".
+    """
+    listed = _run(["shell", "pm", "list", "users"], serial, timeout=15)
+    rows = dict(re.findall(r"UserInfo\{(\d+):([^:}]*):", listed.text))
+    if listed.returncode != 0 or "0" not in rows:
+        raise CaptureError(
+            f"pm list users names no user 0: exit {listed.returncode}, {listed.text.strip()!r}"
+        )
+    return rows
+
+
+def _users_named(serial: str, name: str) -> list[str]:
+    return [user for user, called in _user_rows(serial).items() if called == name]
+
+
+def _remove_users_named(serial: str, name: str) -> None:
+    """Remove every user called ``name``, then read the removal back."""
+    said = {
+        user: _run(["shell", "pm", "remove-user", user], serial, timeout=60).text.strip()
+        for user in _users_named(serial, name)
+    }
+    for _ in range(15):
+        left = _users_named(serial, name)
+        if not left:
+            return
+        time.sleep(1)
+    raise CaptureError(
+        f"user(s) {', '.join(left)} called {name!r} still listed after pm remove-user "
+        f"({said}); remove by hand: adb -s <serial> shell pm remove-user <id>"
+    )
+
+
+@contextmanager
+def _throwaway_user(serial: str, name: str = _TMP_USER_NAME) -> Iterator[str]:
+    """A user created for one capture: removed after it, and the removal read back.
+
+    Refused when a user called ``name`` is already on the device, so every
+    user of that name afterwards is one this run made. The create runs inside
+    the cleanup's reach, and the cleanup finds users by ``name``, so a ``pm
+    create-user`` that times out after creating the user still has it removed.
+    A listing that fails is never read as the user being gone
+    (:func:`_user_rows`). When the capture and the cleanup both fail, the error
+    says both; when the run was interrupted (Ctrl-C), the cleanup's trouble
+    goes to stderr and the interrupt carries on, as in
+    :func:`_scaffold_restored_after`.
+    """
+    already = _users_named(serial, name)
+    if already:
+        raise CaptureError(
+            f"user(s) {', '.join(already)} called {name!r} are already on the device, "
+            f"left by an earlier run; remove them by hand first: "
+            f"adb -s <serial> shell pm remove-user <id>"
+        )
+    try:
+        created = _run(["shell", "pm", "create-user", name], serial, timeout=60)
+        match = re.search(r"created user id (\d+)", created.text)
+        if created.returncode != 0 or match is None:
+            raise CaptureError(f"pm create-user failed: {created.text.strip()!r}")
+        yield match.group(1)
+    except BaseException as exc:
+        try:
+            _remove_users_named(serial, name)
+        except CaptureError as cleanup:
+            if not isinstance(exc, Exception):
+                print(f"interrupted; then the cleanup failed: {cleanup}", file=sys.stderr)
+                raise exc from None
+            raise CaptureError(f"{exc}; and then the cleanup failed: {cleanup}") from exc
+        raise
+    _remove_users_named(serial, name)
 
 
 def _secondary_user_gone(serial: str) -> None:
     """``teardown_verify``: no user this recorder created is still on the device."""
-    listing = _users_listed(serial)
-    if f":{_TMP_USER_NAME}:" in listing:
+    left = _users_named(serial, _TMP_USER_NAME)
+    if left:
         raise CaptureError(
-            f"user {_TMP_USER_NAME!r} is still on the device; remove it by hand: "
-            f"adb -s <serial> shell pm remove-user <id>  ({listing.strip()!r})"
+            f"user(s) {', '.join(left)} called {_TMP_USER_NAME!r} are still on the device; "
+            f"remove them by hand: adb -s <serial> shell pm remove-user <id>"
         )
 
 
@@ -3983,12 +4087,7 @@ def _two_users_window(_scratch: Path, serial: str, extra: dict) -> Capture:
     new user. The user is removed in a ``finally`` and the removal read back
     from ``pm list users``.
     """
-    created = _run(["shell", "pm", "create-user", _TMP_USER_NAME], serial, timeout=60)
-    match = re.search(r"created user id (\d+)", created.text)
-    if created.returncode != 0 or match is None:
-        raise CaptureError(f"pm create-user failed: {created.text.strip()!r}")
-    user = match.group(1)
-    try:
+    with _throwaway_user(serial) as user:
         installed = _run(
             ["shell", "pm", "install-existing", "--user", user, COMPOSE_PACKAGE], serial, timeout=60
         )
@@ -4013,14 +4112,6 @@ def _two_users_window(_scratch: Path, serial: str, extra: dict) -> Capture:
         )
         dump = _run(["shell", "dumpsys", "package", COMPOSE_PACKAGE], serial, timeout=60)
         shared = _run(["shell", "dumpsys", "package", _SHARED_UID_PACKAGE], serial, timeout=60)
-    finally:
-        removed = _run(["shell", "pm", "remove-user", user], serial, timeout=60)
-    for _ in range(15):
-        if f"UserInfo{{{user}:" not in _users_listed(serial):
-            break
-        time.sleep(1)
-    else:
-        raise CaptureError(f"user {user} still listed after pm remove-user: {removed.text!r}")
     for name, result in (("dumpsys package", dump), ("dumpsys package (shared uid)", shared)):
         for needle in ("User 0:", f"User {user}:"):
             if needle not in result.text:
@@ -4088,12 +4179,7 @@ def _user_refusals_window(_scratch: Path, serial: str, extra: dict) -> Capture:
     (dumpsys_package_user_revoked). The user is removed in a ``finally`` and
     the removal read back.
     """
-    created = _run(["shell", "pm", "create-user", _TMP_USER_NAME], serial, timeout=60)
-    match = re.search(r"created user id (\d+)", created.text)
-    if created.returncode != 0 or match is None:
-        raise CaptureError(f"pm create-user failed: {created.text.strip()!r}")
-    user = match.group(1)
-    try:
+    with _throwaway_user(serial) as user:
         listing = _run(["shell", "pm", "list", "users"], serial, timeout=15)
         listed = set(re.findall(r"UserInfo\{(\d+):", listing.text))
         if listed != {"0", user}:
@@ -4138,14 +4224,6 @@ def _user_refusals_window(_scratch: Path, serial: str, extra: dict) -> Capture:
             timeout=30,
         )
         revoked_dump = _run(["shell", "dumpsys", "package", COMPOSE_PACKAGE], serial, 60)
-    finally:
-        removed = _run(["shell", "pm", "remove-user", user], serial, timeout=60)
-    for _ in range(15):
-        if f"UserInfo{{{user}:" not in _users_listed(serial):
-            break
-        time.sleep(1)
-    else:
-        raise CaptureError(f"user {user} still listed after pm remove-user: {removed.text!r}")
 
     if "exit=" not in missing_grant.text:
         raise CaptureError(f"pm grant --user {missing} printed no exit status")
@@ -4345,11 +4423,7 @@ def _unauthorized_target(listing: Capture, serial: str) -> tuple[str, list[str]]
         raise CaptureError(
             f"the recording device {serial} must read `device` in the listing; its row is {mine!r}"
         )
-    candidates = [
-        r
-        for r in rows
-        if len(r) > 1 and r[1] == "unauthorized" and _EMULATOR_SERIAL_RE.fullmatch(r[0])
-    ]
+    candidates = [r for r in rows if len(r) > 1 and r[1] == "unauthorized" and _is_emulator_row(r)]
     if len(candidates) != 1:
         raise CaptureError(
             f"need exactly one emulator reading `unauthorized`, found {len(candidates)}: "
@@ -4465,6 +4539,9 @@ TEST_ONLY_APK = "app-debug-test-only.apk"
 VERSION_2_APK = "app-debug-version-2.apk"
 OTHER_SIGNER_APK = "app-debug-other-signer.apk"
 OTHER_APP_APK = "app-other-debug.apk"
+# The scaffold's release build as AGP leaves it with no signing config: the
+# name the gradle-8.13 recordings show, and an APK no device will install.
+RELEASE_UNSIGNED_APK = "app-release-unsigned.apk"
 # Another application whose package name starts with the fixture app's: the
 # same code under another applicationId, so its processes run under a uid of
 # their own and its records name a package a prefix match would take for ours.
@@ -4482,6 +4559,10 @@ _APK_DESCRIPTIONS = {
         "differs from the installed one's"
     ),
     OTHER_APP_APK: f"the same debug APK built with applicationId {OTHER_PACKAGE}",
+    RELEASE_UNSIGNED_APK: (
+        "the scaffold's release build (:app:assembleRelease), which has no signing config, "
+        "so AGP leaves it unsigned"
+    ),
 }
 
 # A Gradle build of the scaffold compiles Compose: minutes on a cold cache.
@@ -4575,6 +4656,18 @@ class _ScaffoldApks:
                     f"{(result.stdout + result.stderr)[-600:]!r}"
                 )
             shutil.copyfile(built, out / name)
+        script.write_text(original, encoding="utf-8")
+        release = copy / "app" / "build" / "outputs" / "apk" / "release" / RELEASE_UNSIGNED_APK
+        result = _run_host(
+            ["gradle", "--console=plain", "-p", str(copy), ":app:assembleRelease"],
+            _APK_BUILD_TIMEOUT,
+        )
+        if result.returncode != 0 or not release.is_file():
+            raise CaptureError(
+                f"building {RELEASE_UNSIGNED_APK} failed (exit {result.returncode}): "
+                f"{(result.stdout + result.stderr)[-600:]!r}"
+            )
+        shutil.copyfile(release, out / RELEASE_UNSIGNED_APK)
         self._sign_with_another_key(work, out)
         self._check(out)
         return out
@@ -4643,6 +4736,7 @@ class _ScaffoldApks:
             VERSION_2_APK: (COMPOSE_PACKAGE, "2"),
             OTHER_SIGNER_APK: (COMPOSE_PACKAGE, "1"),
             OTHER_APP_APK: (OTHER_PACKAGE, "1"),
+            RELEASE_UNSIGNED_APK: (COMPOSE_PACKAGE, "1"),
         }
         for name, (package, version) in expected.items():
             if f"package: name='{package}' versionCode='{version}'" not in badging[name]:
@@ -4668,6 +4762,13 @@ class _ScaffoldApks:
         }
         if not all(digests.values()) or digests[SCAFFOLD_APK] == digests[OTHER_SIGNER_APK]:
             raise CaptureError(f"{OTHER_SIGNER_APK} is not signed by another key: {digests}")
+        unsigned = _run_host(
+            [_build_tool("apksigner"), "verify", str(out / RELEASE_UNSIGNED_APK)],
+            120,
+            allow_empty=True,
+        )
+        if unsigned.returncode == 0:
+            raise CaptureError(f"apksigner verifies {RELEASE_UNSIGNED_APK}: it is signed")
 
 
 _SCAFFOLD_APKS = _ScaffoldApks()
@@ -4796,6 +4897,176 @@ def _install_case(
     return capture
 
 
+# --- build_and_test --run: the device operations (v0.11.0, PR 5b) ----------
+#
+# What the install, launch and target-user operations read, recorded before
+# they are written: the `-r -t` install `--run` sends, the launcher component
+# the package manager resolves, and which user a launch runs as with that
+# user's uid.
+
+_LAUNCHER_CATEGORY = "android.intent.category.LAUNCHER"
+# An AOSP package on both images with no activity in the launcher category.
+_NO_LAUNCHER_PACKAGE = "com.android.localtransport"
+
+
+def _resolve_launcher(serial: str, package: str) -> Capture:
+    return _run(
+        [
+            "shell",
+            "cmd",
+            "package",
+            "resolve-activity",
+            "--brief",
+            "-c",
+            _LAUNCHER_CATEGORY,
+            package,
+        ],
+        serial,
+        timeout=15,
+    )
+
+
+def _launcher_of_scaffold(_scratch: Path, serial: str, extra: dict) -> Capture:
+    """The launcher component of the scaffold APK this run built, installed alone."""
+    _scaffold_installed(serial)
+    extra["apk"] = f"{SCAFFOLD_APK}: {_APK_DESCRIPTIONS[SCAFFOLD_APK]}"
+    resolved = _resolve_launcher(serial, COMPOSE_PACKAGE)
+    if resolved.returncode != 0 or _DEFAULT_ACTIVITY not in resolved.stdout.splitlines():
+        raise CaptureError(
+            f"expected {_DEFAULT_ACTIVITY} on a line of its own: exit {resolved.returncode}, "
+            f"{resolved.text.strip()!r}"
+        )
+    return resolved
+
+
+def _listed_user_ids(serial: str) -> set[str]:
+    return set(_user_rows(serial))
+
+
+def _uid_of_missing_user(_scratch: Path, serial: str, extra: dict) -> Capture:
+    """``list packages -U --user <id>`` for an id no user has, on an installed package."""
+    missing = str(max(int(user) for user in _listed_user_ids(serial)) + 1)
+    listing = _run(
+        [
+            "shell",
+            "cmd",
+            "package",
+            "list",
+            "packages",
+            "-U",
+            "--user",
+            missing,
+            "com.android.settings",
+        ],
+        serial,
+        timeout=15,
+    )
+    if missing in _listed_user_ids(serial):
+        raise CaptureError(f"user {missing} appeared during the capture")
+    extra["missing_user"] = missing
+    return listing
+
+
+def _current_user(serial: str) -> Capture:
+    current = _run(["shell", "am", "get-current-user"], serial, timeout=15)
+    if current.returncode != 0 or not re.fullmatch(r"\d+\n", current.stdout):
+        raise CaptureError(f"am get-current-user: exit {current.returncode}, {current.text!r}")
+    return current
+
+
+def _uid_listing(serial: str, user: str) -> Capture:
+    return _run(
+        ["shell", "cmd", "package", "list", "packages", "-U", "--user", user, COMPOSE_PACKAGE],
+        serial,
+        timeout=15,
+    )
+
+
+def _uids_by_user(_scratch: Path, serial: str, extra: dict) -> Capture:
+    """The current user and one user's uid, with the scaffold installed for two users.
+
+    A throwaway user is created (it is never switched to). Before the app is
+    installed for it, ``list packages -U --user <id>`` (this fixture's twin
+    package_list_uid_user_not_installed); after ``pm install-existing``, ``am
+    get-current-user`` (am_get_current_user_two_users), then the listing for
+    user 0 (this fixture) and for the new user
+    (package_list_uid_user_secondary). The user is removed in a ``finally`` and
+    the removal read back.
+    """
+    _scaffold_installed(serial)
+    with _throwaway_user(serial) as user:
+        not_installed = _uid_listing(serial, user)
+        installed = _run(
+            ["shell", "pm", "install-existing", "--user", user, COMPOSE_PACKAGE], serial, timeout=60
+        )
+        if installed.returncode != 0:
+            raise CaptureError(f"install-existing failed: {installed.text.strip()!r}")
+        current = _current_user(serial)
+        owner = _uid_listing(serial, "0")
+        secondary = _uid_listing(serial, user)
+        both = _run(
+            ["shell", "cmd", "package", "list", "packages", "-U", COMPOSE_PACKAGE], serial, 15
+        )
+    row = re.compile(rf"package:{re.escape(COMPOSE_PACKAGE)} uid:(\d+(?:,\d+)*)")
+    uids = {
+        name: row.findall(capture.stdout)
+        for name, capture in (("owner", owner), ("secondary", secondary), ("both", both))
+    }
+    if not (len(uids["owner"]) == len(uids["secondary"]) == len(uids["both"]) == 1):
+        raise CaptureError(f"expected one row in each listing: {uids}")
+    if "," in uids["owner"][0] or "," in uids["secondary"][0]:
+        raise CaptureError(f"a listing for one user named several uids: {uids}")
+    if sorted(uids["both"][0].split(",")) != sorted([uids["owner"][0], uids["secondary"][0]]):
+        raise CaptureError(
+            f"the per-user uids are not the two the unfiltered listing names: {uids}"
+        )
+    if not_installed.text.strip() or not_installed.returncode != 0:
+        raise CaptureError(
+            f"expected nothing for user {user} before install-existing: exit "
+            f"{not_installed.returncode}, {not_installed.text!r}"
+        )
+    if current.stdout != "0\n":
+        raise CaptureError(f"the current user moved off 0: {current.stdout!r}")
+    provenance = {"secondary_user": user, "all_users_listing": both.stdout.strip()}
+    extra.update(provenance)
+    _TEXT_TWINS["package_list_uid_user_secondary"] = (secondary, dict(provenance))
+    _TEXT_TWINS["package_list_uid_user_not_installed"] = (not_installed, dict(provenance))
+    _TEXT_TWINS["am_get_current_user_two_users"] = (current, dict(provenance))
+    return owner
+
+
+def _launch_as_current_user(_scratch: Path, serial: str, extra: dict) -> Capture:
+    """``am start -W --user <current>`` of the launcher component, the app installed alone.
+
+    The intent the launch operation sends: the user pinned to the one ``am
+    get-current-user`` named, the component and ``-a MAIN``. The app is
+    force-stopped first, so the launch is a cold start.
+    """
+    _scaffold_installed(serial)
+    user = _current_user(serial).stdout.strip()
+    _run(["shell", "am", "force-stop", COMPOSE_PACKAGE], serial, timeout=15)
+    launched = _run(
+        [
+            "shell",
+            "am",
+            "start",
+            "-W",
+            "--user",
+            user,
+            "-n",
+            _DEFAULT_ACTIVITY,
+            "-a",
+            "android.intent.action.MAIN",
+        ],
+        serial,
+        timeout=60,
+    )
+    if launched.returncode != 0 or "Status: ok" not in launched.stdout.splitlines():
+        raise CaptureError(f"the launch did not report Status: ok: {launched.text.strip()!r}")
+    extra["user"] = user
+    return launched
+
+
 # The mark the recorder logs where a `--run` window would open: right before
 # the launch, after anything that belongs before the window.
 _RUN_WINDOW_MARK = "run-window"
@@ -4804,6 +5075,52 @@ _CRASH_ON_LAUNCH = f"{COMPOSE_PACKAGE}/.CrashOnLaunchActivity"
 _DEFAULT_ACTIVITY = f"{COMPOSE_PACKAGE}/.DefaultActivity"
 _OTHER_CRASH_ON_LAUNCH = f"{OTHER_PACKAGE}/{COMPOSE_PACKAGE}.CrashOnLaunchActivity"
 _START_PROC_RE = re.compile(r"Start proc (\d+):([^/\s]+)/")
+
+
+def _component_of_scaffold(component: str, answer: str):
+    """resolve-activity given a whole ``package/class`` of the scaffold, installed alone.
+
+    ``answer`` is the line the capture must hold: the component the package
+    manager names, or ``No activity found``.
+    """
+
+    def capture(_scratch: Path, serial: str, extra: dict) -> Capture:
+        _scaffold_installed(serial)
+        extra["apk"] = f"{SCAFFOLD_APK}: {_APK_DESCRIPTIONS[SCAFFOLD_APK]}"
+        resolved = _resolve_launcher(serial, component)
+        if resolved.returncode != 0 or answer not in resolved.stdout.splitlines():
+            raise CaptureError(
+                f"expected {answer!r} on a line of its own: exit {resolved.returncode}, "
+                f"{resolved.text.strip()!r}"
+            )
+        return resolved
+
+    return capture
+
+
+# A whole component in place of a package (``app_launcher --launch pkg/.Class``):
+# the asked component, and the line the package manager answers with.
+_COMPONENT_CASES = (
+    ("scaffold", _DEFAULT_ACTIVITY, _DEFAULT_ACTIVITY, "the scaffold's launcher activity"),
+    (
+        "full_class",
+        f"{COMPOSE_PACKAGE}/{COMPOSE_PACKAGE}.DefaultActivity",
+        _DEFAULT_ACTIVITY,
+        "the launcher activity by its full class name, answered in short form",
+    ),
+    (
+        "not_launcher",
+        f"{COMPOSE_PACKAGE}/.TestTagsActivity",
+        f"{COMPOSE_PACKAGE}/.TestTagsActivity",
+        "an exported activity with no launcher filter: the category is not applied",
+    ),
+    (
+        "missing",
+        f"{COMPOSE_PACKAGE}/.NoSuchActivity",
+        "No activity found",
+        "a class the package does not have",
+    ),
+)
 
 
 def _am_start(serial: str, component: str, *, wait: bool = True) -> Capture:
@@ -5887,6 +6204,16 @@ FIXTURES: list[Fixture] = [
         ),
         catches=("R5",),
         post=_redact_serials,
+    ),
+    Fixture(
+        name="adb_devices_handset_first",
+        args=["devices", "-l"],
+        description=(
+            "`adb devices -l` with a USB phone and emulators attached, all ready: the phone's "
+            "row comes first. Its serial is replaced by SERIALREDACTED; the rest of each "
+            "row is as adb printed it. Ground truth for choosing a device without --serial."
+        ),
+        post=_handset_listed_first,
     ),
     Fixture(
         name="adb_devices_offline",
@@ -10130,6 +10457,36 @@ FIXTURES: list[Fixture] = [
                 "Installing with -r versionCode 1 over an installed versionCode 2: stdout "
                 "here, stderr in adb_install_downgrade_stderr.",
             ),
+            (
+                "adb_install_rt_fresh",
+                ("-r", "-t", SCAFFOLD_APK),
+                None,
+                True,
+                "The install `--run` sends (-r -t) where neither fixture package is installed.",
+            ),
+            (
+                "adb_install_rt_replace",
+                ("-r", "-t", SCAFFOLD_APK),
+                SCAFFOLD_APK,
+                True,
+                "The install `--run` sends (-r -t) over the same APK already installed.",
+            ),
+            (
+                "adb_install_rt_test_only",
+                ("-r", "-t", TEST_ONLY_APK),
+                SCAFFOLD_APK,
+                True,
+                "The install `--run` sends (-r -t) of the android:testOnly APK over the plain "
+                "debug APK: what a build that marks its APK test-only gets.",
+            ),
+            (
+                "adb_install_rt_unsigned",
+                ("-r", "-t", RELEASE_UNSIGNED_APK),
+                None,
+                False,
+                "The install `--run` sends (-r -t) of the unsigned release APK: the refusal "
+                "on stdout here, on stderr in adb_install_rt_unsigned_stderr.",
+            ),
         )
     ],
     *[
@@ -10145,8 +10502,170 @@ FIXTURES: list[Fixture] = [
             ("adb_install_test_only_without_t", (TEST_ONLY_APK,)),
             ("adb_install_other_signer", ("-r", OTHER_SIGNER_APK)),
             ("adb_install_downgrade", ("-r", SCAFFOLD_APK)),
+            ("adb_install_rt_unsigned", ("-r", "-t", RELEASE_UNSIGNED_APK)),
         )
     ],
+    Fixture(
+        name="resolve_activity_launcher_scaffold",
+        emulator_only=True,
+        args=[
+            "shell",
+            "cmd",
+            "package",
+            "resolve-activity",
+            "--brief",
+            "-c",
+            _LAUNCHER_CATEGORY,
+            COMPOSE_PACKAGE,
+        ],
+        command=(
+            f"adb install {SCAFFOLD_APK} (neither fixture package installed); adb shell cmd "
+            f"package resolve-activity --brief -c {_LAUNCHER_CATEGORY} {COMPOSE_PACKAGE}"
+        ),
+        description=(
+            "The launcher component of the scaffold, as the package manager resolves it: "
+            "what `--run` launches when no --activity is given."
+        ),
+        capture_with=_launcher_of_scaffold,
+        record_both_streams=True,
+        timeout=600,
+    ),
+    *[
+        Fixture(
+            name=f"resolve_activity_component_{case}",
+            emulator_only=True,
+            args=[
+                "shell",
+                "cmd",
+                "package",
+                "resolve-activity",
+                "--brief",
+                "-c",
+                _LAUNCHER_CATEGORY,
+                component,
+            ],
+            command=(
+                f"adb install {SCAFFOLD_APK} (neither fixture package installed); adb shell cmd "
+                f"package resolve-activity --brief -c {_LAUNCHER_CATEGORY} {component}"
+            ),
+            description=(
+                f"Launcher resolution given a whole component, {what}: what "
+                "`app_launcher --launch <package>/<class>` asks before it starts the class."
+            ),
+            capture_with=_component_of_scaffold(component, answer),
+            record_both_streams=True,
+            timeout=600,
+        )
+        for case, component, answer, what in _COMPONENT_CASES
+    ],
+    Fixture(
+        name="resolve_activity_no_launcher",
+        args=[
+            "shell",
+            "cmd",
+            "package",
+            "resolve-activity",
+            "--brief",
+            "-c",
+            _LAUNCHER_CATEGORY,
+            _NO_LAUNCHER_PACKAGE,
+        ],
+        description=(
+            "Launcher resolution for an installed package with no launcher activity: "
+            "what it prints, on which stream, and its exit status."
+        ),
+        record_both_streams=True,
+        post=_requires("No activity found"),
+    ),
+    Fixture(
+        name="am_get_current_user",
+        args=["shell", "am", "get-current-user"],
+        description=(
+            "The user in front, which `am start` targets by default: what it prints with one "
+            "user on the device."
+        ),
+        record_both_streams=True,
+    ),
+    Fixture(
+        name="package_list_uid_user_missing",
+        args=[],
+        command="adb shell cmd package list packages -U --user <id no user has> com.android.settings",
+        description=(
+            "The per-user uid listing for a user id that does not exist, on a package "
+            "installed for every user: what it prints and its exit status."
+        ),
+        capture_with=_uid_of_missing_user,
+        record_both_streams=True,
+        # Read-only, but its capture is a callable, and the guard in
+        # tests/test_recorder_device_guard.py counts every callable as a change.
+        emulator_only=True,
+    ),
+    Fixture(
+        name="package_list_uid_user_owner",
+        emulator_only=True,
+        args=[],
+        command=(
+            f"adb shell pm create-user {_TMP_USER_NAME}; pm install-existing --user <id> "
+            f"{COMPOSE_PACKAGE}; cmd package list packages -U --user 0 {COMPOSE_PACKAGE}; "
+            "pm remove-user <id>"
+        ),
+        description=(
+            "The uid listing filtered to user 0, with the scaffold installed for two users: "
+            "how many uids it names. The unfiltered listing from the same moment is in "
+            "all_users_listing."
+        ),
+        capture_with=_uids_by_user,
+        record_both_streams=True,
+        timeout=600,
+        teardown_verify=_secondary_user_gone,
+    ),
+    *[
+        Fixture(
+            name=name,
+            emulator_only=True,
+            args=[],
+            command=f"recorded in package_list_uid_user_owner's run: {command}",
+            description=description,
+            capture_with=_text_twin(name, "package_list_uid_user_owner"),
+            record_both_streams=True,
+        )
+        for name, command, description in (
+            (
+                "package_list_uid_user_secondary",
+                f"adb shell cmd package list packages -U --user <id> {COMPOSE_PACKAGE}",
+                "The uid listing filtered to the second user, the app installed for it.",
+            ),
+            (
+                "package_list_uid_user_not_installed",
+                f"adb shell cmd package list packages -U --user <id> {COMPOSE_PACKAGE}, "
+                "before pm install-existing",
+                "The uid listing filtered to a user that exists but does not have the app.",
+            ),
+            (
+                "am_get_current_user_two_users",
+                "adb shell am get-current-user, after pm install-existing",
+                "The user in front with a second user created and never switched to.",
+            ),
+        )
+    ],
+    Fixture(
+        name="am_start_w_user_current",
+        emulator_only=True,
+        args=[],
+        command=(
+            f"adb install {SCAFFOLD_APK} (neither fixture package installed); adb shell am "
+            f"force-stop {COMPOSE_PACKAGE}; adb shell am start -W --user <am get-current-user> "
+            f"-n {_DEFAULT_ACTIVITY} -a android.intent.action.MAIN"
+        ),
+        description=(
+            "The launch the launch operation sends: pinned to the current user, with the "
+            "component and -a MAIN. Its report, on which stream, and its exit status."
+        ),
+        capture_with=_launch_as_current_user,
+        record_both_streams=True,
+        timeout=600,
+        teardown=[["shell", "am", "force-stop", COMPOSE_PACKAGE]],
+    ),
     Fixture(
         name="am_start_w_fresh_install",
         emulator_only=True,
@@ -10881,12 +11400,14 @@ def _physical_target_refusal(target: str | None, selected: list[Fixture]) -> str
     Any selected ``emulator_only`` fixture needs a target that is provably an
     emulator. ``target`` is :func:`resolve_serial`'s answer; None -- no
     ``--serial`` and no $ANDROID_SERIAL -- is not proof and is refused like a
-    phone's serial is.
+    phone's serial is. Proof is a serial that is ``emulator-<port>`` and nothing
+    else; read by serial alone, before any adb call, so
+    device_utils.is_emulator's stated limit applies.
     """
     mutating = sorted(f.name for f in selected if f.emulator_only)
     if not mutating:
         return None
-    if target and target.startswith("emulator-"):
+    if target and _EMULATOR_SERIAL_RE.fullmatch(target):
         return None
     shown = repr(target) if target else "unspecified (adb would pick for itself)"
     listed = ", ".join(mutating[:5]) + (

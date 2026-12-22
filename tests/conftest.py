@@ -19,6 +19,7 @@ Two conventions this file enforces:
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -267,8 +268,11 @@ def booted_serials(listing: str) -> list[str]:
 
 
 def emulator_serials(serials: list[str]) -> list[str]:
-    """The serials that are provably emulators: the ones adb names `emulator-<port>`."""
-    return [serial for serial in serials if serial.startswith("emulator-")]
+    """The serials that are provably emulators: the ones adb names `emulator-<port>`.
+
+    By serial alone; device_utils.is_emulator states the limit that leaves.
+    """
+    return [serial for serial in serials if re.fullmatch(r"emulator-\d+", serial)]
 
 
 def emulator_with_package(adb: str, listing: str, package: str, run=subprocess.run) -> str | None:
@@ -334,7 +338,7 @@ def emulator_only_device(live_device: str) -> str:
     anything going through the emulator console, which a physical device does
     not have at all (`adb emu` there exits 1 and prints nothing).
     """
-    if not live_device.startswith("emulator-"):
+    if not emulator_serials([live_device]):
         pytest.skip(
             f"only a physical device ({live_device}) is attached. This test has "
             f"side effects that must not reach a real handset; boot an emulator."
