@@ -245,7 +245,7 @@ class LogRecord:
     tag: str
     message: str
 
-    def lines(self, tz: tzinfo | None = None) -> list[str]:
+    def lines(self, tz: tzinfo | None = None, *, millis: bool = False) -> list[str]:
         """The record as ``logcat -v threadtime -v usec`` prints it, its controls escaped.
 
         Measured against the device's own text for the same records
@@ -266,10 +266,14 @@ class LogRecord:
                 zone -- the same clock :func:`window_start` asks ``-t`` from,
                 so the skill already assumes the device's zone is the host's
                 (an emulator takes the host's).
+            millis: Three fractional digits, as plain ``-v threadtime``
+                prints them (the usec digits cut, never rounded) -- the form
+                ``crash_triage`` reads. Nothing else changes.
         """
         stamp = datetime.fromtimestamp(self.sec, tz)
+        fraction = f"{self.nsec // 1_000_000:03d}" if millis else f"{self.nsec // 1000:06d}"
         prefix = (
-            f"{stamp:%m-%d %H:%M:%S}.{self.nsec // 1000:06d} {self.pid:5d} {self.tid:5d} "
+            f"{stamp:%m-%d %H:%M:%S}.{fraction} {self.pid:5d} {self.tid:5d} "
             f"{self.priority} {_printable(self.tag):<8}: "
         )
         pieces = self.message.split("\n")
@@ -1158,6 +1162,8 @@ class AppWindowStream:
         pids_from_log: Those of them the log named.
         pending_evicted: Lines of a pid later made the app's that the hold had
             already dropped at its cap -- lines missing from the window.
+        dropped_lines: Every line the hold has dropped at its cap, whatever
+            became of its pid since; it only grows.
     """
 
     def __init__(
@@ -1180,6 +1186,7 @@ class AppWindowStream:
         self._held_lines = 0
         self._evicted: dict[str, int] = {}
         self.pending_evicted = 0
+        self.dropped_lines = 0
         self._unresolved: dict[str, int] = {}
         self._sequence = 0
 
@@ -1253,6 +1260,7 @@ class AppWindowStream:
             _, dropped, _, dropped_count = self._pending.popleft()
             self._held_lines -= dropped_count
             self._evicted[dropped] = self._evicted.get(dropped, 0) + dropped_count
+            self.dropped_lines += dropped_count
 
     def _release_counted(self, pid: str) -> list[tuple[tuple[int, LogRecord], int]]:
         """Take ``pid``'s held records out of the hold, in arrival order, with line counts."""

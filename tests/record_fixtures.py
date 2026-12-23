@@ -2258,6 +2258,8 @@ def _ps_two_owners(_scratch: Path, serial: str, extra: dict) -> Capture:
 # struct logger_entry as `logcat -B` writes it (measured, API 35): u16 payload
 # length, u16 header size (28), i32 pid, u32 tid, sec, nsec, log id, uid.
 _LOGGER_ENTRY = struct.Struct("<HHiIIIII")
+# The log id of logd's crash buffer (AOSP log_id_t LOG_ID_CRASH).
+_LOG_ID_CRASH = 4
 
 # A second half, captured inside its first half's run and written by the
 # fixture listed after it (`_twin`).
@@ -5072,6 +5074,7 @@ def _launch_as_current_user(_scratch: Path, serial: str, extra: dict) -> Capture
 _RUN_WINDOW_MARK = "run-window"
 _LOG_RUN_MARK = ["shell", "log", "-t", _WINDOW_TAG, _RUN_WINDOW_MARK]
 _CRASH_ON_LAUNCH = f"{COMPOSE_PACKAGE}/.CrashOnLaunchActivity"
+_CRASH_LONG_TRACE = f"{COMPOSE_PACKAGE}/.CrashLongTraceActivity"
 _DEFAULT_ACTIVITY = f"{COMPOSE_PACKAGE}/.DefaultActivity"
 _OTHER_CRASH_ON_LAUNCH = f"{OTHER_PACKAGE}/{COMPOSE_PACKAGE}.CrashOnLaunchActivity"
 _START_PROC_RE = re.compile(r"Start proc (\d+):([^/\s]+)/")
@@ -5305,6 +5308,41 @@ def _launch_crash_on_launch(_scratch: Path, serial: str, extra: dict) -> Capture
     if _fatal_pids_after_mark(records) != started:
         raise CaptureError(f"expected no other crash: {_fatal_pids_after_mark(records)}")
     _stash_twin("launch_crash_on_launch_records", records, dict(extra))
+    return launched
+
+
+def _crash_records_of(records: bytes, pid: str) -> int:
+    """How many crash-buffer records ``pid`` wrote: the logger entry's log id, 4."""
+    return sum(
+        1
+        for writer, raw in _split_records(records)
+        if str(writer) == pid and _LOGGER_ENTRY.unpack_from(raw)[6] == _LOG_ID_CRASH
+    )
+
+
+def _launch_crash_long_trace(_scratch: Path, serial: str, extra: dict) -> Capture:
+    """`am start -W` of the activity whose trace outgrows a record; its window is the twin's."""
+    _scaffold_installed(serial)
+    _fresh_window_start(serial)
+    _run(_LOG_RUN_MARK, serial)
+    extra["device_wall_time_at_launch"] = _device_wall_time(serial)
+    launched = _am_start(serial, _CRASH_LONG_TRACE)
+    time.sleep(3)
+    extra["pidof_after"] = _shown(
+        f"adb shell pidof {COMPOSE_PACKAGE}", _pidof(serial, COMPOSE_PACKAGE)
+    )
+    records = _run_window(serial, extra, (COMPOSE_PACKAGE,))
+    started = extra["started_pids"][COMPOSE_PACKAGE]
+    launches = _launches_after_mark(records, extra["system_server_pid"], "CrashLongTraceActivity")
+    if launches != [(pid, True) for pid in started] or len(started) != 1:
+        raise CaptureError(f"expected one crash of the one started process: {launches}")
+    if _fatal_pids_after_mark(records) != started:
+        raise CaptureError(f"expected no other crash: {_fatal_pids_after_mark(records)}")
+    parts = _crash_records_of(records, started[0])
+    if parts < 2:
+        raise CaptureError(f"the trace fit in {parts} crash record(s); it must outgrow one")
+    extra["crash_records"] = parts
+    _stash_twin("launch_crash_long_trace_records", records, dict(extra))
     return launched
 
 
@@ -10738,6 +10776,43 @@ FIXTURES: list[Fixture] = [
             "the same oracles as launch_fresh_install_records and what `pidof` answered after."
         ),
         capture_bytes=_twin("launch_crash_on_launch_records", "am_start_w_crash_on_launch"),
+    ),
+    Fixture(
+        name="am_start_w_crash_long_trace",
+        emulator_only=True,
+        args=["shell", "am", "start", "-W", "-n", _CRASH_LONG_TRACE],
+        command=(
+            f"adb install {SCAFFOLD_APK} (neither fixture package installed); "
+            f"adb logcat -c; adb shell log -t {_WINDOW_TAG} {_RUN_WINDOW_MARK}; "
+            f"adb shell am start -W -n {_CRASH_LONG_TRACE}"
+        ),
+        description=(
+            "`am start -W` of an activity that throws from onCreate with a stack trace longer "
+            "than one log record holds. The crash it caused is in "
+            "launch_crash_long_trace_records, from the same run."
+        ),
+        capture_with=_launch_crash_long_trace,
+        record_both_streams=True,
+        timeout=600,
+        teardown=[["shell", "am", "force-stop", COMPOSE_PACKAGE]],
+    ),
+    Fixture(
+        name="launch_crash_long_trace_records",
+        emulator_only=True,
+        ext="bin",
+        args=["logcat", "-d", "-B"],
+        command=(
+            "recorded in am_start_w_crash_long_trace's run, 3 s after the launch: adb logcat -d "
+            "-B, host-filtered as launch_fresh_install_records is"
+        ),
+        description=(
+            "The window of a launch whose crash is spread over several crash-buffer records: "
+            "the runtime's Log.printlns cuts a trace into records of one logger payload at line "
+            "breaks, so one FATAL EXCEPTION is a head record and its continuations. The "
+            "manifest carries the same oracles as launch_crash_on_launch_records, and "
+            "crash_records, how many records the crash took."
+        ),
+        capture_bytes=_twin("launch_crash_long_trace_records", "am_start_w_crash_long_trace"),
     ),
     Fixture(
         name="pidof_after_crash_on_launch",

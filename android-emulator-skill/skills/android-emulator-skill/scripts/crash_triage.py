@@ -155,6 +155,9 @@ class Crash:
     tid: int
     thread: str
     package: str | None = None
+    # The PID its ``Process:`` line names: the crashing runtime's word for
+    # itself, which a reader holding logd's stamped pid can check it against.
+    process_pid: int | None = None
     exception_class: str | None = None
     message: str | None = None
     frames: list[Frame] = field(default_factory=list)
@@ -297,6 +300,7 @@ def scan_crash_buffer(text: str) -> BufferScan:
             # otherwise be misread as the exception header.
             if current.package is None:
                 current.package = process["package"]
+                current.process_pid = int(process["pid"])
             continue
 
         if current.exception_class is None:

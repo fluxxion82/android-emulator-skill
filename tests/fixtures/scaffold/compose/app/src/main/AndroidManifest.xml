@@ -80,6 +80,15 @@
             android:exported="true" />
 
         <!--
+          Throws from onCreate with a trace longer than one log record holds.
+          Recorded as `launch_crash_long_trace_records`; see
+          CrashLongTraceActivity.kt.
+        -->
+        <activity
+            android:name=".CrashLongTraceActivity"
+            android:exported="true" />
+
+        <!--
           Two fields and a checkbox, one field held by rememberSaveable and the
           rest by remember. Not exported: .DefaultActivity opens it when started
           with the boolean extra open_state true, so it sits above the launcher activity in

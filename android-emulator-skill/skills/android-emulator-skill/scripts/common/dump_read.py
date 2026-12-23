@@ -129,7 +129,8 @@ class ReadRefusedError(RuntimeError):
     did not finish, exited non-zero, passed the byte cap, could not be read or
     stopped, or `adb get-state` itself failed. A reader may try the read again
     from where it was (the session worker does). Its subclasses cannot be
-    tried again from there: :class:`PlaceLostError`, :class:`NotRecordsError`.
+    tried again from there: :class:`PlaceLostError`, :class:`NotRecordsError`,
+    :class:`ReadTooLateError`.
     """
 
     def __init__(self, message: str, remedy: str) -> None:
@@ -146,6 +147,10 @@ class PlaceLostError(ReadRefusedError):
 
 class NotRecordsError(ReadRefusedError):
     """A dump was not logd's records (or was cut inside one, the device still there)."""
+
+
+class ReadTooLateError(ReadRefusedError):
+    """A read's next dump would have begun past the ``start_by`` its caller gave; none did."""
 
 
 class ReadCancelledError(RuntimeError):
@@ -497,7 +502,7 @@ class DumpRead:
         return message
 
     def read(
-        self, cursor: logcat.Cursor, last_read: float
+        self, cursor: logcat.Cursor, last_read: float, *, start_by: float | None = None
     ) -> tuple[list[logcat.LogRecord], logcat.Cursor, float]:
         """What logd delivered after ``cursor``; the next cursor; when this read began.
 
@@ -508,9 +513,12 @@ class DumpRead:
         never more than ``DUMP_TIMEOUT``. A dump reaches ``read_after``'s
         judgement only after the device has answered (:meth:`dump`), so a
         vanished device is :class:`DeviceGoneError`, never a cursor "lost" to a
-        buffer that turned over.
+        buffer that turned over. With ``start_by`` (``time.monotonic()``) no
+        dump of the read begins after it: a tail doubled past it is
+        :class:`ReadTooLateError`, and nothing of the read is returned.
 
         Raises:
+            ReadTooLateError: A dump would have begun past ``start_by``.
             PlaceLostError: The cursor's record is not in the whole buffer, is in a
                 tail more than once, a record read after it is gone, or the
                 tail that would hold it passes the byte cap.
@@ -519,10 +527,20 @@ class DumpRead:
         """
         now = time.monotonic()
         budget = min(DUMP_TIMEOUT, DUMP_FLOOR + (now - last_read))
+
+        def dump(args: list[str]) -> bytes:
+            late = None if start_by is None else time.monotonic() - start_by
+            if late is not None and late > 0:
+                raise ReadTooLateError(
+                    f"the read's next dump would begin {late:.1f}s past its bound",
+                    "Retry with a longer window, or on a device that answers faster.",
+                )
+            return self.dump(args, budget)
+
         try:
             records, cursor = logcat.read_after(
                 cursor,
-                lambda args: self.dump(args, budget),
+                dump,
                 tail=self.tail,
                 max_bytes=DUMP_CAP_BYTES,
             )
