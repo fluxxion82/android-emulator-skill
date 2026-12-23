@@ -28,6 +28,7 @@ change is checked before it is used.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -457,6 +458,7 @@ def test_the_question_s_header_must_be_in_the_log_once(project, recorded_gradle)
         ("{answer}\n", "{answer}\n{answer}\n"),
         ("{answer}\n\n", "{answer}\n\n\n"),
         ("{answer}\n\n", "{answer}\nnote\n"),
+        ("{answer}\n\n", "{answer}\n> Task :app:help\n"),
     ],
     ids=[
         "a-line-before-the-banner",
@@ -470,6 +472,7 @@ def test_the_question_s_header_must_be_in_the_log_once(project, recorded_gradle)
         "two-answers",
         "two-blank-lines-after",
         "no-blank-line-after",
+        "a-header-right-under-the-answer",
     ],
 )
 def test_an_answer_block_no_recording_holds_is_refused(old, new, project, recorded_gradle):
@@ -483,6 +486,301 @@ def test_an_answer_block_no_recording_holds_is_refused(old, new, project, record
     refusal = _refused("unknown_build_directory", lambda: _built(log, project))
 
     assert "is not the block" in str(refusal)
+
+
+# What the recorded listener printed (assemble_debug_located_build_finished).
+LISTENER = "build-finished listener: the build is over"
+
+
+def _finished(recorded_gradle, project: Path) -> str:
+    """The rerun whose build-finished listener printed under the answer, placed in ``project``."""
+    return _placed(recorded_gradle("assemble_debug_located_build_finished"), project)
+
+
+def test_what_a_build_finished_listener_prints_under_the_answer_is_not_part_of_it(
+    project, recorded_gradle
+):
+    """Recorded (assemble_debug_located_build_finished): the question's task ran last.
+
+    The emulator lane met this shape under setup-gradle, whose init script
+    printed ``gradle/actions: Writing build results to ...`` in the same place.
+    """
+    log = _finished(recorded_gradle, project)
+    lines = log.split("\n")
+    at = lines.index(f"buildDir: {project}/app/build")
+    assert lines[at + 1 : at + 3] == [LISTENER, ""]
+    assert [line for line in lines if line.startswith("> Task ")][-1] == "> Task :app:properties"
+    (project / "app" / "build").mkdir(parents=True)
+
+    assert _built(log, project) == project / "app" / "build"
+
+
+def test_two_lines_under_the_answer_are_read_the_same_way(project, recorded_gradle):
+    log = _edited(_finished(recorded_gradle, project), f"{LISTENER}\n", f"{LISTENER}\nmore\n")
+    (project / "app" / "build").mkdir(parents=True)
+
+    assert _built(log, project) == project / "app" / "build"
+
+
+def _entry(parent: Path, name: str, kind: str, outside: Path) -> None:
+    """Make ``parent / name`` as ``kind``: a directory, a file, a dangling link, a link out."""
+    path = parent / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if kind == "dir":
+        path.mkdir()
+    elif kind == "file":
+        path.write_text("", encoding="utf-8")
+    elif kind == "dangling-link":
+        path.symlink_to(outside / "nothing-here")
+    else:
+        # Nothing behind the link: a check that followed it would find no
+        # continued name and accept.
+        outside.mkdir(parents=True)
+        path.symlink_to(outside)
+    assert os.path.lexists(path), path
+
+
+@pytest.mark.parametrize(
+    ("under", "entries"),
+    [
+        ([LISTENER], {}),
+        ([LISTENER], {f"build\n{LISTENER}": "dir"}),
+        ([LISTENER], {"build": "dir", f"build\n{LISTENER}": "dir"}),
+        ([LISTENER, "more"], {"build": "dir", f"build\n{LISTENER}\nmore": "dir"}),
+        ([LISTENER, "more"], {"build": "dir", f"build\n{LISTENER}": "dir"}),
+        ([LISTENER], {"build": "dir", f"build\n{LISTENER}": "file"}),
+        ([LISTENER], {"build": "dir", f"build\n{LISTENER}": "dangling-link"}),
+        (["extra/sub"], {"build": "dir", "build\nextra/sub": "dir"}),
+        (["extra/sub"], {"build": "dir", "build\nextra": "link-out"}),
+        ([LISTENER], {"build": "dir", f"BUILD\n{LISTENER}": "dir"}),
+        ([LISTENER], {"build": "dir", f"build\r{LISTENER}": "dir"}),
+        ([LISTENER], {"build": "dir", f"build\r\n{LISTENER}": "dir"}),
+    ],
+    ids=[
+        "no-directory-where-the-answer-says",
+        "only-the-continued-reading-is-there",
+        "both-readings-are-there",
+        "the-reading-through-both-lines-is-there",
+        "the-reading-through-the-first-line-is-there",
+        "a-file-is-the-continued-reading",
+        "a-dangling-link-is-the-continued-reading",
+        "a-slash-in-the-line-under-it",
+        "a-link-out-of-the-project-on-the-continued-reading",
+        "the-continued-reading-in-another-case",
+        "a-carriage-return-read-as-a-line-break",
+        "a-carriage-return-and-line-feed",
+    ],
+)
+def test_lines_under_the_answer_that_may_be_the_rest_of_its_name_are_refused(
+    under, entries, project, recorded_gradle, tmp_path
+):
+    """A build directory whose name holds a line feed prints as the answer and lines under it.
+
+    Only the disk tells that from a listener's line: the answer must be a
+    directory, and its parent may hold no entry whose name holds a line feed
+    or carriage return -- whatever kind of entry, whatever the name is.
+    """
+    log = _finished(recorded_gradle, project)
+    if under != [LISTENER]:
+        log = _edited(log, f"{LISTENER}\n", "\n".join(under) + "\n")
+    (project / "app").mkdir()
+    for name, kind in entries.items():
+        _entry(project / "app", name, kind, tmp_path / "outside")
+
+    refusal = _refused("unknown_build_directory", lambda: _built(log, project))
+
+    assert "line feed" in str(refusal)
+
+
+@pytest.mark.parametrize(
+    ("printed", "real"),
+    [
+        ("build\nextra\n\n{listener}\n", "build\nextra\n"),
+        ("build\nextra\n\nmore\n", "build\nextra\n\nmore"),
+    ],
+    ids=["a-trailing-line-feed-then-the-listener", "a-blank-line-inside-the-name"],
+)
+def test_a_name_with_a_blank_line_in_it_is_refused_with_lines_under_the_answer(
+    printed, real, project, recorded_gradle
+):
+    """The blank line Gradle closes the block with can be inside the name."""
+    answer = f"buildDir: {project}/app/"
+    log = _edited(
+        _finished(recorded_gradle, project),
+        f"{answer}build\n{LISTENER}\n",
+        answer + printed.replace("{listener}", LISTENER),
+    )
+    (project / "app" / "build").mkdir(parents=True)
+    (project / "app" / real).mkdir()
+
+    refusal = _refused("unknown_build_directory", lambda: _built(log, project))
+
+    assert "line feed" in str(refusal)
+
+
+def test_a_name_with_a_blank_line_in_it_is_refused_with_nothing_under_the_answer(
+    project, recorded_gradle
+):
+    """``build`` + LF LF ``more`` prints as the answer, a blank line, and a line after it."""
+    answer = f"buildDir: {project}/app/build\n"
+    log = _edited(_log("debug", recorded_gradle, project), f"{answer}\n", f"{answer}\nmore\n\n")
+    (project / "app" / "build").mkdir(parents=True)
+    (project / "app" / "build\n\nmore").mkdir()
+
+    refusal = _refused("unknown_build_directory", lambda: _built(log, project))
+
+    assert "line feed" in str(refusal)
+
+
+@pytest.mark.parametrize("continued", [False, True])
+def test_a_relative_answer_is_read_against_the_project(continued, project, recorded_gradle):
+    log = _edited(
+        _finished(recorded_gradle, project),
+        f"buildDir: {project}/app/build\n",
+        "buildDir: app/build\n",
+    )
+    (project / "app" / "build").mkdir(parents=True)
+    if continued:
+        (project / "app" / f"build\n{LISTENER}").mkdir()
+        refusal = _refused("unknown_build_directory", lambda: _built(log, project))
+        assert "line feed" in str(refusal)
+    else:
+        assert _built(log, project) == project / "app" / "build"
+
+
+def _answered(recorded_gradle, project: Path, answer: str, listener: bool) -> str:
+    """A located log whose answer is ``answer``: the listener's rerun, or the plain build's."""
+    log = (
+        _finished(recorded_gradle, project) if listener else _log("debug", recorded_gradle, project)
+    )
+    return _edited(log, f"buildDir: {project}/app/build\n", f"buildDir: {answer}\n")
+
+
+@pytest.mark.parametrize(
+    "listener", [True, False], ids=["a-listener-s-line-under-it", "nothing-under-it"]
+)
+@pytest.mark.parametrize(
+    ("spelled", "links"),
+    [
+        ("{project}/app/build/", {}),
+        ("{project}/app/build/.", {}),
+        ("app/build/", {}),
+        ("{project}/app/missing/../build", {}),
+        ("{project}/app/alias/../build", {"app/alias": "app/other"}),
+    ],
+    ids=[
+        "a-trailing-slash",
+        "a-trailing-dot",
+        "relative-and-a-trailing-slash",
+        "a-dot-dot",
+        "a-dot-dot-that-cancels-a-link",
+    ],
+)
+def test_an_answer_not_spelled_as_it_folds_is_refused(
+    spelled, links, listener, project, recorded_gradle
+):
+    """The rest of a name holding a line break could be in a directory the answer does not fold to.
+
+    ``build/`` then LF LF ``more`` prints as ``buildDir: .../build/``, a blank
+    line and ``more``: nothing under the answer, and the rest of the name is
+    inside ``build``, not beside it.
+    """
+    log = _answered(recorded_gradle, project, spelled.replace("{project}", str(project)), listener)
+    (project / "app" / "build").mkdir(parents=True)
+    (project / "app" / "build" / "\n\nmore").mkdir()
+    (project / "app" / "missing").mkdir()
+    for link, target in links.items():
+        (project / target).mkdir(parents=True)
+        (project / link).symlink_to(project / target)
+
+    refusal = _refused("unknown_build_directory", lambda: _built(log, project))
+
+    assert "as it folds" in str(refusal)
+
+
+@pytest.mark.parametrize(
+    "listener", [True, False], ids=["a-listener-s-line-under-it", "nothing-under-it"]
+)
+def test_an_answer_that_is_the_project_itself_is_refused(listener, project, recorded_gradle):
+    """The rest of a name that starts with the project's would be beside it, outside the project."""
+    log = _answered(recorded_gradle, project, str(project), listener)
+
+    refusal = _refused("unknown_build_directory", lambda: _built(log, project))
+
+    assert "project's own directory" in str(refusal)
+
+
+def test_ordinary_entries_beside_the_build_directory_are_not_a_continued_name(
+    project, recorded_gradle
+):
+    log = _finished(recorded_gradle, project)
+    for name in ("build", "build-cache", "build.old", "src", "BUILD"):
+        (project / "app" / name).mkdir(parents=True, exist_ok=True)
+    (project / "app" / "build.gradle").write_text("", encoding="utf-8")
+
+    assert _built(log, project) == project / "app" / "build"
+
+
+def test_with_nothing_under_the_answer_a_line_break_beside_it_is_refused_too(
+    project, recorded_gradle
+):
+    """Whatever the entry's name starts with: the file system may match it in another case."""
+    log = _log("debug", recorded_gradle, project)
+    (project / "app" / "build").mkdir(parents=True)
+    (project / "app" / "Build\rmore").mkdir()
+
+    refusal = _refused("unknown_build_directory", lambda: _built(log, project))
+
+    assert "line feed or carriage return" in str(refusal)
+
+
+def test_any_name_with_a_line_break_beside_the_build_directory_is_refused(project, recorded_gradle):
+    """Not only one that starts like the answer: no name is compared, so none can be missed."""
+    log = _log("debug", recorded_gradle, project)
+    (project / "app" / "build").mkdir(parents=True)
+    (project / "app" / "notes\narchive").write_text("", encoding="utf-8")
+
+    refusal = _refused("unknown_build_directory", lambda: _built(log, project))
+
+    assert "line feed or carriage return" in str(refusal)
+
+
+def test_a_module_path_that_is_a_file_has_nothing_beside_its_build_directory_to_read(
+    project, recorded_gradle
+):
+    """``app`` a file: no build directory can be there, and the pointer's check says so later."""
+    log = _log("debug", recorded_gradle, project)
+    (project / "app").write_text("", encoding="utf-8")
+
+    assert _built(log, project) == project / "app" / "build"
+
+
+def test_a_parent_that_cannot_be_listed_is_refused(project, recorded_gradle):
+    """Searchable but not readable: the answer is a directory, and what is beside it unknown."""
+    log = _finished(recorded_gradle, project)
+    (project / "app" / "build").mkdir(parents=True)
+    (project / "app").chmod(0o300)
+    try:
+        if os.access(project / "app", os.R_OK):
+            pytest.skip("this user reads a directory without the read bit (root)")
+        refusal = _refused("unknown_build_directory", lambda: _built(log, project))
+    finally:
+        (project / "app").chmod(0o700)
+
+    assert "cannot be listed" in str(refusal)
+
+
+def test_many_lines_under_the_answer_are_read_once_and_shown_in_part(project, recorded_gradle):
+    many = [f"{LISTENER} {number}" for number in range(1024)]
+    log = _edited(_finished(recorded_gradle, project), f"{LISTENER}\n", "\n".join(many) + "\n")
+    (project / "app" / "build").mkdir(parents=True)
+
+    assert _built(log, project) == project / "app" / "build"
+
+    (project / "app" / "build").rmdir()
+    refusal = _refused("unknown_build_directory", lambda: _built(log, project))
+    assert "line feed" in str(refusal)
+    assert many[3] not in str(refusal) and "1021 more" in str(refusal)
 
 
 def test_the_answer_is_taken_as_printed_a_trailing_blank_and_all(project, recorded_gradle):

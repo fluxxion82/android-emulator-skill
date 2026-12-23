@@ -151,6 +151,13 @@ _MOVED_BUILD_DIR = "\nlayout.buildDirectory = file('out')\n"
 # Gradle prints a project's description after its name in the banner above a
 # report, so above the answer to the build-directory question too.
 _DESCRIBED = "\ndescription = 'The scaffold application'\n"
+# A listener that prints when the build finishes, appended to a copy's
+# settings.gradle: what an init script such as GitHub's setup-gradle does
+# (it printed `gradle/actions: Writing build results to ...` in the emulator
+# lane). In a rerun the question's task is the last, so its line follows the
+# answer.
+_BUILD_FINISHED_LINE = "build-finished listener: the build is over"
+_BUILD_FINISHED = f"\ngradle.buildFinished {{ println('{_BUILD_FINISHED_LINE}') }}\n"
 # Two of the options Android Studio injects, as project properties: each moves
 # a variant's APK without moving the build directory. The location is read
 # against the module's directory, so this one is beside app/, outside its
@@ -1172,6 +1179,23 @@ FIXTURES: list[GradleFixture] = [
         description=(
             "The located debug build of a module that has a description: the "
             "banner above the answer carries it after the project's name."
+        ),
+    ),
+    GradleFixture(
+        name="assemble_debug_located_build_finished",
+        args=[_ASSEMBLE_DEBUG, *_BUILD_DIR_QUESTION],
+        scaffold=COMPOSE,
+        settings_append=_BUILD_FINISHED,
+        prime=True,
+        expect_success=True,
+        requires_in_log=_BUILD_FINISHED_LINE,
+        description=(
+            "The located debug build run a second time, unchanged, in a copy "
+            "whose settings.gradle registers a listener that prints when the "
+            "build finishes, as setup-gradle's init script does in CI. The "
+            "question's task is the last to run, and the listener's line is "
+            "printed directly under the answer, before the blank line that "
+            "otherwise closes the block."
         ),
     ),
 ]
