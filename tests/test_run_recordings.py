@@ -384,6 +384,7 @@ LAUNCH_WINDOWS = [
     "launch_crash_loop_records",
     "launch_same_app_crash_before_window_records",
     "launch_other_app_crash_in_window_records",
+    "launch_crash_long_trace_records",
 ]
 RUN_FIXTURES = sorted(
     f.name
@@ -522,8 +523,9 @@ def _fatal(records) -> list[logcat.LogRecord]:
 
 def test_both_emulator_profiles_recorded_every_run_fixture():
     # 18 from PR 2; PR 5b added the `-r -t` installs (five, with the unsigned
-    # refusal's stderr) and the launch pinned to the current user.
-    assert len(RUN_FIXTURES) == 24
+    # refusal's stderr) and the launch pinned to the current user; PR 5c the
+    # launch whose trace outgrows a record, and its window.
+    assert len(RUN_FIXTURES) == 26
     for profile in PROFILES:
         names = {e["name"] for e in _profile(profile).manifest["fixtures"]}
         assert not set(RUN_FIXTURES) - names, profile
@@ -728,6 +730,7 @@ def test_a_crash_loop_is_three_processes_each_crashing_once(profile):
         ("launch_crash_loop_records", PACKAGE),
         ("launch_same_app_crash_before_window_records", PACKAGE),
         ("launch_other_app_crash_in_window_records", OTHER),
+        ("launch_crash_long_trace_records", PACKAGE),
     ],
 )
 def test_every_crashed_process_s_death_is_a_later_system_server_record(profile, name, package):
@@ -770,6 +773,7 @@ def test_every_crashed_process_s_death_is_a_later_system_server_record(profile, 
         ("launch_crash_on_launch_records", "CrashOnLaunchActivity", [True]),
         ("launch_crash_before_pidof_records", "CrashOnLaunchActivity", [True]),
         ("launch_crash_loop_records", "CrashOnLaunchActivity", [True, True, True]),
+        ("launch_crash_long_trace_records", "CrashLongTraceActivity", [True]),
     ],
 )
 def test_the_recorder_s_launch_check_reads_its_own_recordings(profile, name, activity, crashes):
@@ -781,6 +785,38 @@ def test_the_recorder_s_launch_check_reads_its_own_recordings(profile, name, act
         recorded.data(f"{name}.bin"), entry["system_server_pid"], activity
     )
     assert launches == list(zip(entry["started_pids"][PACKAGE], crashes, strict=True))
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+def test_a_trace_longer_than_a_record_is_one_threads_crash_records_cut_at_line_breaks(profile):
+    """The runtime's Log.printlns cuts a trace into records of one logger payload, at line breaks.
+
+    One FATAL EXCEPTION, then crash-buffer records of the same pid and thread
+    that do not start one, all before system_server says the process died. No
+    frame is cut across two records: every `at` line in every record is whole.
+    """
+    entry = _device_entry(profile, "launch_crash_long_trace_records")
+    records = _after_mark(_records(profile, "launch_crash_long_trace_records"))
+    (head,) = _fatal(records)
+    parts = [r for r in records if r.log_id == 4 and r.uid == head.uid]
+    server = int(entry["system_server_pid"])
+    (death,) = [
+        i
+        for i, r in enumerate(records)
+        if r.pid == server and r.message.startswith(f"Process {PACKAGE} (pid {head.pid}) has died")
+    ]
+
+    assert len(parts) == entry["crash_records"] > 1
+    assert parts[0] is head
+    assert {(r.pid, r.tid, r.tag, r.priority) for r in parts} == {
+        (head.pid, head.tid, "AndroidRuntime", head.priority)
+    }
+    assert not any(r.message.startswith("FATAL EXCEPTION") for r in parts[1:])
+    assert all(records.index(r) < death for r in parts)
+    # logd's payload bound (LOGGER_ENTRY_MAX_PAYLOAD, 4068 bytes) holds each.
+    assert all(len(r.message.encode()) < 4068 for r in parts)
+    frames = [line for r in parts for line in r.message.split("\n") if line.startswith("\tat ")]
+    assert frames and all(line.endswith(")") for line in frames)
 
 
 def test_the_recorder_s_launch_check_refuses_a_start_for_another_activity():

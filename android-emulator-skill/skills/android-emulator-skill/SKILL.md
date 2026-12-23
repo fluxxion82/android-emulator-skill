@@ -84,9 +84,9 @@ its detail (modes, output, failures). Read the detail file before a mode you hav
 
 ### Implemented (33 scripts)
 
-#### Core Utilities (17 modules in `common/`)
+#### Core Utilities (18 modules in `common/`)
 
-Shared by the scripts and not run directly: `adb_exec`, `anr_pipeline`, `anr_sessions`, `app_ops`, `batch`, `cache_utils`, `cli`, `device_utils`, `dump_read`, `emu_console`, `env_config`, `hierarchy`, `log_lifecycle`, `logcat`, `run_as`, `screenshot_utils`, `sdk_tools`.
+Shared by the scripts and not run directly: `adb_exec`, `anr_pipeline`, `anr_sessions`, `app_ops`, `batch`, `cache_utils`, `cli`, `crash_observer`, `device_utils`, `dump_read`, `emu_console`, `env_config`, `hierarchy`, `log_lifecycle`, `logcat`, `run_as`, `screenshot_utils`, `sdk_tools`.
 
 #### App Management (1 script)
 
