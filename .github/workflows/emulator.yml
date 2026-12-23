@@ -231,6 +231,20 @@ jobs:
               echo "None observed in attempt ${decided}: the instrumented test did not run"
               echo "or did not reach an assertion."
             fi
+            echo ""
+            echo "### App run (build_and_test --run)"
+            echo ""
+            # Written by tests/test_run_live.py: a clean launch and a crash on
+            # launch, each a real build, install, launch and window here.
+            outcomes="emulator-lane-outcomes/attempt-${decided}/run.md"
+            if [[ -s "${outcomes}" ]]; then
+              echo "Observed live in attempt ${decided}:"
+              echo ""
+              cat "${outcomes}"
+            else
+              echo "None observed in attempt ${decided}: the run test did not run"
+              echo "or did not reach an assertion."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
           exit "${verdict}"
 

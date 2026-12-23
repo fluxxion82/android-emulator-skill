@@ -1065,6 +1065,20 @@
       "description": "The located debug build of a module that has a description: the banner above the answer carries it after the project's name.",
       "catches": [],
       "bytes": 3021
+    },
+    {
+      "name": "assemble_debug_located_build_finished",
+      "file": "assemble_debug_located_build_finished.txt",
+      "recorded_at": "2026-12-23T20:32:34Z",
+      "command": "gradle --console=plain :app:assembleDebug :app:properties --property buildDir",
+      "scaffold": "tests/fixtures/scaffold/compose",
+      "agp_version": "8.13.2",
+      "setup": "run in a temporary copy of the scaffold; appended to settings.gradle: \"\\ngradle.buildFinished { println('build-finished listener: the build is over') }\\n\"; the same command was run once first in the same copy, and this is the second run",
+      "exit_code": 0,
+      "produced_artifact": null,
+      "description": "The located debug build run a second time, unchanged, in a copy whose settings.gradle registers a listener that prints when the build finishes, as setup-gradle's init script does in CI. The question's task is the last to run, and the listener's line is printed directly under the answer, before the blank line that otherwise closes the block.",
+      "catches": [],
+      "bytes": 3329
     }
   ]
 }

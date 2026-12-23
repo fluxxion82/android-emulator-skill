@@ -70,10 +70,12 @@ python3 "$SKILL_DIR/scripts/screen_mapper.py"
 
 **Build, then diagnose.** `build_and_test.py` prints a summary line ending in a build id
 and, when the build failed, its first errors. Pass the id back for the rest (`--get-errors`,
-`--get-warnings`, `--get-log`); do not run the build again to read them.
+`--get-warnings`, `--get-log`); do not run the build again to read them. With `--run` it also
+installs and launches the app and watches for a Java crash; a crash's `Next:` line is that command.
 
 ```bash
 python3 "$SKILL_DIR/scripts/build_and_test.py" --project .
+python3 "$SKILL_DIR/scripts/build_and_test.py" --project . --run
 python3 "$SKILL_DIR/scripts/build_and_test.py" --get-errors build-20251028-143052-1a2b3c4d
 ```
 
@@ -92,7 +94,7 @@ Shared by the scripts and not run directly: `adb_exec`, `anr_pipeline`, `anr_ses
 
 1. **app_launcher.py** - Launch, restart, stop, install or deep-link an app; list packages; check an app's state.
     - Run: `python3 "$SKILL_DIR/scripts/app_launcher.py" --launch com.example.app`
-    - `--launch` and `--open-url` wait for the activity and fail unless the system reports `Status: ok`.
+    - `--launch` and `--open-url` fail unless the system reports `Status: ok`: Android accepted the launch, not that the app survived it (`build_and_test.py --run` watches for a crash).
     - Options: `--launch`, `--restart`, `--activity`, `--args KEY=VALUE`, `--terminate`, `--install`, `--uninstall`, `--open-url`, `--list`, `--filter`, `--state`, `--serial`/`-s`, `--json`
     - Detail: [references/app_launcher.md](references/app_launcher.md)
 
@@ -132,8 +134,8 @@ Shared by the scripts and not run directly: `adb_exec`, `anr_pipeline`, `anr_ses
 
 7. **build_and_test.py** - Build with the project's Gradle wrapper, run unit or instrumented tests, and read a build's errors back by its id.
     - Run: `python3 "$SKILL_DIR/scripts/build_and_test.py" --project . --test`
-    - Prints a summary line with a build id (see **The loop**). `--instrumented` runs on one device.
-    - Options: `--project`, `--module`/`-p`, `--variant`, `--clean`, `--test`, `--instrumented`, `--suite`, `--serial`, `--get-errors`/`--get-warnings`/`--get-log <ID>`, `--list-builds`, `--verbose`, `--json`
+    - Prints a summary line with a build id (see **The loop**). `--instrumented` runs on one device; `--run` installs, launches and watches it.
+    - Options: `--project`, `--module`/`-p`, `--variant`, `--clean`, `--test`, `--instrumented`, `--run`, `--activity`, `--observe`, `--suite`, `--serial`, `--get-errors`/`--get-warnings`/`--get-log <ID>`, `--list-builds`, `--verbose`, `--json`
     - Detail: [references/build_and_test.md](references/build_and_test.md)
 
 8. **log_monitor.py** - Read logcat for one app or the whole device: a time window, a live read, or history.

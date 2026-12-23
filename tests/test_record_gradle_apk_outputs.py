@@ -271,7 +271,7 @@ def test_only_the_enumerated_injected_options_reach_gradle(property_arg, admitte
 def test_the_apk_fixtures_run_only_enumerated_args_and_reach_no_device():
     apk_fixtures = [f for f in recorder.FIXTURES if f.name.startswith("assemble_")]
 
-    assert len(apk_fixtures) == 14
+    assert len(apk_fixtures) == 15
     assert recorder._args_refusals(apk_fixtures) == []
     for fixture in apk_fixtures:
         assert fixture.android_serial is None, fixture.name

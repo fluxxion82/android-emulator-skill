@@ -600,7 +600,7 @@ KNOWN_QUOTED: tuple[Expectation, ...] = (
         "common/app_ops.py",
         "launch_activity",
         QUOTED,
-        "*pinned, quote_for_device_shell(component), *extra_args",
+        "*stopping, *pinned, quote_for_device_shell(component), *categorized, *extra_args",
     ),
     Expectation("common/app_ops.py", "resolve_launcher", QUOTED, "quote_for_device_shell(package)"),
     Expectation(

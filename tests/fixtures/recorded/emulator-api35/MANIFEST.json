@@ -516,6 +516,132 @@
       "recorded_on": "macOS-27.0.1-arm64-arm-64bit"
     },
     {
+      "name": "am_start_w_stop_running",
+      "file": "am_start_w_stop_running.txt",
+      "command": "adb install app-debug.apk (neither fixture package installed); adb shell am start -W -n com.example.composefixture/.DefaultActivity (left running); adb logcat -c; adb shell log -t aes-recorder run-window; adb shell am start -W -S --user 0 -n com.example.composefixture/.DefaultActivity -a android.intent.action.MAIN -c android.intent.category.LAUNCHER",
+      "description": "The launch `build_and_test --run` sends for the launcher activity, over the app already running: -S stops the package first (`Stopping:`), --user pins it to the user whose uid was read, and the intent carries the LAUNCHER category. The window is launch_stop_running_records, from the same run.",
+      "catches": [],
+      "bytes": 299,
+      "exit_status": 0,
+      "stream": "stdout",
+      "stdout_bytes": 299,
+      "stderr_bytes": 0,
+      "current_user": {
+        "command": "adb shell am get-current-user",
+        "exit_status": 0,
+        "stdout": "0\n",
+        "stderr": ""
+      },
+      "package_uid_listing_user": {
+        "command": "adb shell cmd package list packages -U --user 0 com.example.composefixture",
+        "exit_status": 0,
+        "stdout": "package:com.example.composefixture uid:10210\n",
+        "stderr": ""
+      },
+      "resolve_launcher": {
+        "command": "adb shell cmd package resolve-activity --brief -c android.intent.category.LAUNCHER com.example.composefixture",
+        "exit_status": 0,
+        "stdout": "priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false\ncom.example.composefixture/.DefaultActivity\n",
+        "stderr": ""
+      },
+      "device_wall_time_at_launch": "1798015621.274043808",
+      "running_before": {
+        "command": "adb shell pidof com.example.composefixture",
+        "exit_status": 0,
+        "stdout": "7899\n",
+        "stderr": ""
+      },
+      "pidof_after": {
+        "command": "adb shell pidof com.example.composefixture",
+        "exit_status": 0,
+        "stdout": "7961\n",
+        "stderr": ""
+      },
+      "system_server_pid": "553",
+      "started_pids": {
+        "com.example.composefixture": [
+          "7961"
+        ]
+      },
+      "package_uid_listings": {
+        "com.example.composefixture": {
+          "command": "adb shell cmd package list packages -U com.example.composefixture",
+          "exit_status": 0,
+          "stdout": "package:com.example.composefixture uid:10210\n",
+          "stderr": ""
+        }
+      },
+      "window_mark": "aes-recorder: run-window",
+      "timezone": "America/Los_Angeles",
+      "old_pid": "7899",
+      "old_pid_killed": "Killing 7899:com.example.composefixture/u0a210 (adj 0): stop com.example.composefixture due to from pid 7954",
+      "recorded_at": "2026-12-23T08:47:19Z",
+      "recorded_on": "macOS-27.0.1-arm64-arm-64bit"
+    },
+    {
+      "name": "am_start_w_stop_running_crash",
+      "file": "am_start_w_stop_running_crash.txt",
+      "command": "adb install app-debug.apk (neither fixture package installed); adb shell am start -W -n com.example.composefixture/.DefaultActivity (left running); adb logcat -c; adb shell log -t aes-recorder run-window; adb shell am start -W -S --user 0 -n com.example.composefixture/.CrashOnLaunchActivity -a android.intent.action.MAIN",
+      "description": "The launch `build_and_test --run --activity .CrashOnLaunchActivity` sends, over the app already running: -S, --user, MAIN and no category. The activity throws in onCreate; the window is launch_stop_running_crash_records, from the same run.",
+      "catches": [],
+      "bytes": 263,
+      "exit_status": 0,
+      "stream": "stdout",
+      "stdout_bytes": 263,
+      "stderr_bytes": 0,
+      "current_user": {
+        "command": "adb shell am get-current-user",
+        "exit_status": 0,
+        "stdout": "0\n",
+        "stderr": ""
+      },
+      "package_uid_listing_user": {
+        "command": "adb shell cmd package list packages -U --user 0 com.example.composefixture",
+        "exit_status": 0,
+        "stdout": "package:com.example.composefixture uid:10211\n",
+        "stderr": ""
+      },
+      "resolve_launcher": {
+        "command": "adb shell cmd package resolve-activity --brief -c android.intent.category.LAUNCHER com.example.composefixture",
+        "exit_status": 0,
+        "stdout": "priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false\ncom.example.composefixture/.DefaultActivity\n",
+        "stderr": ""
+      },
+      "device_wall_time_at_launch": "1798015634.421117897",
+      "running_before": {
+        "command": "adb shell pidof com.example.composefixture",
+        "exit_status": 0,
+        "stdout": "8083\n",
+        "stderr": ""
+      },
+      "pidof_after": {
+        "command": "adb shell pidof com.example.composefixture",
+        "exit_status": 1,
+        "stdout": "",
+        "stderr": ""
+      },
+      "system_server_pid": "553",
+      "started_pids": {
+        "com.example.composefixture": [
+          "8160"
+        ]
+      },
+      "package_uid_listings": {
+        "com.example.composefixture": {
+          "command": "adb shell cmd package list packages -U com.example.composefixture",
+          "exit_status": 0,
+          "stdout": "package:com.example.composefixture uid:10211\n",
+          "stderr": ""
+        }
+      },
+      "window_mark": "aes-recorder: run-window",
+      "timezone": "America/Los_Angeles",
+      "old_pid": "8083",
+      "old_pid_killed": "Killing 8083:com.example.composefixture/u0a211 (adj 0): stop com.example.composefixture due to from pid 8153",
+      "recorded_at": "2026-12-23T08:47:19Z",
+      "recorded_on": "macOS-27.0.1-arm64-arm-64bit"
+    },
+    {
       "name": "am_start_w_user_current",
       "file": "am_start_w_user_current.txt",
       "command": "adb install app-debug.apk (neither fixture package installed); adb shell am force-stop com.example.composefixture; adb shell am start -W --user <am get-current-user> -n com.example.composefixture/.DefaultActivity -a android.intent.action.MAIN",
@@ -1459,6 +1585,124 @@
       "window_mark": "aes-recorder: run-window",
       "timezone": "America/Los_Angeles",
       "recorded_at": "2026-12-08T22:04:48Z",
+      "recorded_on": "macOS-27.0.1-arm64-arm-64bit"
+    },
+    {
+      "name": "launch_stop_running_crash_records",
+      "file": "launch_stop_running_crash_records.bin",
+      "command": "recorded in am_start_w_stop_running_crash's run, 3 s after the launch: adb logcat -d -B, host-filtered as launch_fresh_install_records is, the old process's records kept too",
+      "description": "The window of a -S launch over a running app whose new process crashes: the old process killed by the stop, the new one started and its FATAL EXCEPTION. The manifest carries the oracles of launch_crash_on_launch_records, the old pid and the Killing sentence.",
+      "catches": [],
+      "bytes": 20337,
+      "current_user": {
+        "command": "adb shell am get-current-user",
+        "exit_status": 0,
+        "stdout": "0\n",
+        "stderr": ""
+      },
+      "package_uid_listing_user": {
+        "command": "adb shell cmd package list packages -U --user 0 com.example.composefixture",
+        "exit_status": 0,
+        "stdout": "package:com.example.composefixture uid:10211\n",
+        "stderr": ""
+      },
+      "resolve_launcher": {
+        "command": "adb shell cmd package resolve-activity --brief -c android.intent.category.LAUNCHER com.example.composefixture",
+        "exit_status": 0,
+        "stdout": "priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false\ncom.example.composefixture/.DefaultActivity\n",
+        "stderr": ""
+      },
+      "device_wall_time_at_launch": "1798015634.421117897",
+      "running_before": {
+        "command": "adb shell pidof com.example.composefixture",
+        "exit_status": 0,
+        "stdout": "8083\n",
+        "stderr": ""
+      },
+      "pidof_after": {
+        "command": "adb shell pidof com.example.composefixture",
+        "exit_status": 1,
+        "stdout": "",
+        "stderr": ""
+      },
+      "system_server_pid": "553",
+      "started_pids": {
+        "com.example.composefixture": [
+          "8160"
+        ]
+      },
+      "package_uid_listings": {
+        "com.example.composefixture": {
+          "command": "adb shell cmd package list packages -U com.example.composefixture",
+          "exit_status": 0,
+          "stdout": "package:com.example.composefixture uid:10211\n",
+          "stderr": ""
+        }
+      },
+      "window_mark": "aes-recorder: run-window",
+      "timezone": "America/Los_Angeles",
+      "old_pid": "8083",
+      "old_pid_killed": "Killing 8083:com.example.composefixture/u0a211 (adj 0): stop com.example.composefixture due to from pid 8153",
+      "recorded_at": "2026-12-23T08:47:19Z",
+      "recorded_on": "macOS-27.0.1-arm64-arm-64bit"
+    },
+    {
+      "name": "launch_stop_running_records",
+      "file": "launch_stop_running_records.bin",
+      "command": "recorded in am_start_w_stop_running's run, 3 s after the launch: adb logcat -d -B, host-filtered as launch_fresh_install_records is, the old process's records kept too",
+      "description": "The window of a -S launch over a running app: system_server's `Force stopping`, its `Killing <old pid>` and the new process's `Start proc`, then no crash. The manifest carries the oracles of launch_fresh_install_records, the old pid and the Killing sentence.",
+      "catches": [],
+      "bytes": 23024,
+      "current_user": {
+        "command": "adb shell am get-current-user",
+        "exit_status": 0,
+        "stdout": "0\n",
+        "stderr": ""
+      },
+      "package_uid_listing_user": {
+        "command": "adb shell cmd package list packages -U --user 0 com.example.composefixture",
+        "exit_status": 0,
+        "stdout": "package:com.example.composefixture uid:10210\n",
+        "stderr": ""
+      },
+      "resolve_launcher": {
+        "command": "adb shell cmd package resolve-activity --brief -c android.intent.category.LAUNCHER com.example.composefixture",
+        "exit_status": 0,
+        "stdout": "priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false\ncom.example.composefixture/.DefaultActivity\n",
+        "stderr": ""
+      },
+      "device_wall_time_at_launch": "1798015621.274043808",
+      "running_before": {
+        "command": "adb shell pidof com.example.composefixture",
+        "exit_status": 0,
+        "stdout": "7899\n",
+        "stderr": ""
+      },
+      "pidof_after": {
+        "command": "adb shell pidof com.example.composefixture",
+        "exit_status": 0,
+        "stdout": "7961\n",
+        "stderr": ""
+      },
+      "system_server_pid": "553",
+      "started_pids": {
+        "com.example.composefixture": [
+          "7961"
+        ]
+      },
+      "package_uid_listings": {
+        "com.example.composefixture": {
+          "command": "adb shell cmd package list packages -U com.example.composefixture",
+          "exit_status": 0,
+          "stdout": "package:com.example.composefixture uid:10210\n",
+          "stderr": ""
+        }
+      },
+      "window_mark": "aes-recorder: run-window",
+      "timezone": "America/Los_Angeles",
+      "old_pid": "7899",
+      "old_pid_killed": "Killing 7899:com.example.composefixture/u0a210 (adj 0): stop com.example.composefixture due to from pid 7954",
+      "recorded_at": "2026-12-23T08:47:19Z",
       "recorded_on": "macOS-27.0.1-arm64-arm-64bit"
     },
     {

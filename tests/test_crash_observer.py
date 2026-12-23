@@ -34,9 +34,11 @@ CRASH_WINDOWS = [
     "launch_crash_before_pidof_records",
     "launch_crash_loop_records",
     LONG,
+    "launch_stop_running_crash_records",
 ]
 CLEAN_WINDOWS = [
     "launch_fresh_install_records",
+    "launch_stop_running_records",
     "launch_same_app_crash_before_window_records",
     "launch_other_app_crash_in_window_records",
 ]
@@ -200,10 +202,10 @@ def _our_crashes():
                 yield profile, name, entry, block
 
 
-def test_the_crash_windows_hold_twelve_crashes_of_the_app_in_eighteen_records():
+def test_the_crash_windows_hold_fourteen_crashes_of_the_app_in_twenty_records():
     found = list(_our_crashes())
-    assert len(found) == 12
-    assert sum(len(block) for *_, block in found) == 18
+    assert len(found) == 14
+    assert sum(len(block) for *_, block in found) == 20
     assert {r.log_id for *_, block in found for r in block} == {CRASH}
     assert {name for _, name, _, block in found if len(block) > 1} == {LONG}
 
@@ -400,6 +402,32 @@ def test_a_crash_spread_over_records_is_one_crash_ended_by_its_death(profile, si
     assert crash.crash.frames == whole.frames
     assert crash.opened_by.what == "started" and crash.ended_by.what == "died"
     assert crash.opened_by.sequence < crash.sequence < crash.ended_by.sequence
+
+
+def _message_lines(records) -> list[str]:
+    """What the records hold, line by line in log order: a final newline adds no line."""
+    return [line for record in records for line in record.message.removesuffix("\n").split("\n")]
+
+
+@pytest.mark.parametrize("profile", runs.PROFILES)
+@pytest.mark.parametrize("name", ["launch_crash_on_launch_records", LONG])
+def test_a_crash_keeps_its_trace_as_read_in_log_order(profile, name):
+    """`Caused by:` and `... N more` where the runtime wrote them, among the frames.
+
+    crash_triage keeps frames and those lines apart; the trace is what the
+    records said, in order, without logcat's header.
+    """
+    entry, records = _window(profile, name)
+    (head,) = runs._fatal(records)
+    block = [r for r in records if r.log_id == CRASH and r.pid == head.pid]
+
+    observation, _ = _watch(entry, [records], seconds=2)
+
+    (crash,) = observation.crashes
+    assert list(crash.trace) == _message_lines(block)
+    assert any(line.startswith("Caused by: ") for line in crash.trace)
+    first_cause = next(i for i, line in enumerate(crash.trace) if line.startswith("Caused by: "))
+    assert crash.trace[first_cause + 1].startswith("\tat "), "a cause's frames follow it"
 
 
 @pytest.mark.parametrize("parts", [1, 2])
@@ -862,6 +890,35 @@ def test_a_device_lost_mid_window_is_said_and_keeps_the_crash(device_gone):
     assert observation.device_lost is device_gone
     assert observation.verdict == crash_observer.CRASHED
     assert "device_lost" in _codes(observation)
+
+
+def test_adb_unable_to_choose_a_device_mid_window_is_not_called_a_device_lost(monkeypatch):
+    """dump_read wraps every device error as gone; the window names only a lost device so."""
+    monkeypatch.setattr(adb_exec, "_attached_serials", lambda: [])
+    said = _profile("emulator-api35").text("adb_more_than_one_device")
+    error = adb_exec.classify_device_error(said, SERIAL)
+    assert isinstance(error, adb_exec.MultipleDevicesError)
+    entry, records, _ = _crash_on_launch()
+
+    observation, _ = _watch(entry, [records, dump_read.DeviceGoneError(error)], seconds=5)
+
+    assert observation.verdict == crash_observer.CRASHED
+    assert "device_lost" not in _codes(observation)
+    (reason,) = [r for r in observation.reasons if r.code == "adb_failed"]
+    assert "went" not in reason.text and str(error) in reason.text
+
+
+def test_an_adb_error_at_the_closing_boot_read_is_kept_with_its_cause():
+    """The boot at the close refused because adb timed out: the refusal, and its cause, kept."""
+    cause = adb_exec.AdbTimeoutError("adb shell cat timed out after 5s")
+    refused = dump_read.ReadRefusedError("the boot could not be read", "retry")
+    refused.__cause__ = cause
+    entry, records = _window("emulator-api35", "launch_fresh_install_records")
+
+    observation, _ = _watch(entry, [records], boots=["boot", refused])
+
+    assert "boot_unknown" in _codes(observation)
+    assert observation.failure is refused and observation.failure.__cause__ is cause
 
 
 def test_another_boot_at_the_close_is_unknown():

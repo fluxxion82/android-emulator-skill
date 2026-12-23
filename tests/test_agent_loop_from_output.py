@@ -70,7 +70,8 @@ from types import SimpleNamespace
 import navigator
 import pytest
 import screen_mapper
-from fake_toolchain import FakeToolchain, Rule
+import test_build_and_test_run as run_tests
+from fake_toolchain import FakeToolchain, Rule, printed_command
 
 from common import adb_exec, cli
 
@@ -861,6 +862,54 @@ def test_a_printed_build_id_opens_that_builds_errors(tmp_path, recorded_gradle):
     assert errors.returncode == 0, errors.stdout + errors.stderr
     assert message in errors.stdout, errors.stdout
     assert len(chain.calls("gradlew")) == 1, "reading a build's errors ran the build again"
+
+
+def test_a_crashed_runs_printed_next_step_opens_the_crash(tmp_path):
+    """The run's handoff: --run crashes, and the id its Next line prints shows the crash.
+
+    The run is the recorded crash-on-launch over the running scaffold (API 35:
+    build, install, the launch with -S, its window), answered by the fake
+    toolchain. The id and the command are read from the text the run printed;
+    the exception and the pid expected from the second command are read from
+    the recording, so nothing comes from this test's own idea of the output.
+    """
+    runs = run_tests
+    chain = FakeToolchain(tmp_path / "toolchain")
+    chain.assert_isolated()
+    project = runs._project(chain, tmp_path)
+    entry = runs._device(chain, "emulator-api35", *runs.CRASH)
+    (pid,) = entry["started_pids"][runs.PACKAGE]
+    fatal = runs._fatal("emulator-api35", runs.CRASH[1])
+    thrown = next(line for line in fatal.message.splitlines() if line.startswith("java."))
+
+    run = chain.run(
+        "build_and_test.py",
+        "--project",
+        str(project),
+        "--module",
+        ":app",
+        "--run",
+        "--activity",
+        ".CrashOnLaunchActivity",
+        "--observe",
+        "3",
+        timeout=120,
+    )
+
+    assert run.returncode == 1, run.stdout + run.stderr
+    summary, *_, next_step = run.stdout.splitlines()
+    assert summary.startswith("Run: CRASHED at observe"), run.stdout
+    (build_id,) = _BUILD_ID.findall(summary)
+    printed = printed_command(next_step, "build_and_test.py")
+    assert printed == ["--get-errors", build_id], next_step
+
+    errors = chain.run("build_and_test.py", "--get-errors", printed[1])
+
+    assert errors.returncode == 0, errors.stdout + errors.stderr
+    assert thrown in errors.stdout, errors.stdout
+    assert f"pid {pid}" in errors.stdout, errors.stdout
+    assert len(chain.calls("gradlew")) == 1, "reading the run's errors ran the build again"
+    assert len([call for call in chain.calls("adb") if "install" in call]) == 1
 
 
 @pytest.mark.parametrize(

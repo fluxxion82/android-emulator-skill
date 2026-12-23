@@ -54,9 +54,16 @@ class BuildResultCache:
         tasks: list[str],
         duration: float,
         serial: str | None = None,
+        run: dict | None = None,
     ) -> str:
         """
         Save a build/test result and return its short build ID.
+
+        A ``--run`` saves once, at its end: ``run`` is its whole answer (the
+        stages, the device, every Gradle run, the window), ``stdout`` and
+        ``stderr`` every Gradle run's, in order, and ``errors`` the verified
+        crashes ahead of the build's errors. The id is made by the save, so
+        it is never in ``run``.
 
         Returns:
             Build ID like ``build-20251028-143052-1a2b3c4d``.
@@ -75,8 +82,10 @@ class BuildResultCache:
             "duration": duration,
         }
         if serial is not None:
-            # The device an instrumented run was pinned to.
+            # The device an instrumented run was pinned to, or a --run's.
             payload["serial"] = serial
+        if run is not None:
+            payload["run"] = run
         return self._cache.save(payload, self.CACHE_TYPE)
 
     def get(self, build_id: str) -> dict | None:

@@ -1,0 +1,8 @@
+Stopping: com.example.composefixture
+Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.example.composefixture/.DefaultActivity }
+Status: ok
+LaunchState: COLD
+Activity: com.example.composefixture/.DefaultActivity
+TotalTime: 3627
+WaitTime: 3712
+Complete

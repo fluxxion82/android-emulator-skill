@@ -1,0 +1,7 @@
+Stopping: com.example.composefixture
+Starting: Intent { act=android.intent.action.MAIN cmp=com.example.composefixture/.CrashOnLaunchActivity }
+Status: ok
+LaunchState: UNKNOWN (0)
+Activity: com.example.composefixture/.CrashOnLaunchActivity
+WaitTime: 635
+Complete

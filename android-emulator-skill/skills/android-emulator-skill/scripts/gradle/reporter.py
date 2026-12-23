@@ -124,6 +124,8 @@ class OutputFormatter:
         lines = [f"Errors ({len(errors)}):", ""]
         for i, error in enumerate(errors[:limit], 1):
             lines.append(f"{i}. {error.get('message', 'Unknown error')}")
+            if error.get("kind") == "java_crash":
+                lines.extend(OutputFormatter._crash_evidence(error))
             location = OutputFormatter._format_location(error.get("location"))
             if location:
                 lines.append(f"   Location: {location}")
@@ -133,6 +135,41 @@ class OutputFormatter:
             lines.append(f"... and {len(errors) - limit} more errors")
 
         return "\n".join(lines).rstrip()
+
+    @staticmethod
+    def _crash_evidence(crash: dict) -> list[str]:
+        """A ``--run`` crash's evidence: the device and process, why it is the app's, the trace.
+
+        The trace is shown whole, as read: no cap cuts a crash, its lines
+        included (a cause is often the last of them). When the process's end
+        was not in the window, records continuing it may not have been read,
+        and that is said rather than the trace shown as complete.
+        """
+
+        def said(event: dict) -> str:
+            return f"{event['what']} (pid {event['pid']})"
+
+        opened, ended = crash.get("opened_by"), crash.get("ended_by")
+        tie = f"tied to the app by system_server: {said(opened)}" if opened else "not tied"
+        end = f"ended: {said(ended)}" if ended else "its end not read"
+        lines = [
+            f"   Crash: pid {crash.get('pid')} of {crash.get('package')} on "
+            f"{crash.get('serial')} (uid {crash.get('uid')}), thread {crash.get('thread')}",
+            f"   Evidence: {tie}; {end}; {crash.get('record_count')} crash record(s)",
+        ]
+        # The trace in the order the runtime wrote it; frames and the lines
+        # between them (`Caused by:`, `... N more`) are kept apart only when
+        # an entry has no trace.
+        trace = crash.get("trace") or [
+            *(f"\tat {frame}" for frame in crash.get("frames") or []),
+            *(crash.get("extra_lines") or []),
+        ]
+        lines.extend(f"   {line.replace(chr(9), '    ')}" for line in trace)
+        if not crash.get("trace_complete"):
+            lines.append(
+                "   (trace as read; the process's end was not in the window, so it may go on)"
+            )
+        return lines
 
     @staticmethod
     def format_warnings(warnings: list[dict], limit: int = BUILD_VERBOSE_CAP) -> str:

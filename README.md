@@ -176,8 +176,8 @@ What this compares, and what it does not:
 
 | What the agent loads | bytes | tokens (estimate) |
 |---|---:|---:|
-| `SKILL.md` | 31,102 | ~7,776 |
-| `SKILL.md` plus its largest reference file | 76,235 | ~19,059 |
+| `SKILL.md` | 31,448 | ~7,862 |
+| `SKILL.md` plus its largest reference file | 76,581 | ~19,145 |
 | `SKILL.md` at v0.9.0, with no reference files beside it | 156,541 | ~39,135 |
 
 To reproduce it from a checkout:

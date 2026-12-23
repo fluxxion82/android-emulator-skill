@@ -184,10 +184,18 @@ class TaskLine:
 # ``assemble_*_located*`` log): a blank line, Gradle's banner for the project
 # between two rules, a blank line, the answer, one blank line, and then
 # something else. A project with a description has it after its name
-# (``assemble_debug_located_described``).
+# (``assemble_debug_located_described``). When the question's task is the
+# build's last, what a build-finished listener prints comes between the answer
+# and that blank line (``assemble_debug_located_build_finished``; setup-gradle's
+# init script prints there in CI).
 _RULE = "-" * 60
 _ANSWER = f"{BUILD_DIR_PROPERTY}: "
+# The lines from the header's next one to the answer's, and the block as shown
+# in a refusal.
+_ANSWER_HEAD = 6
 _ANSWER_BLOCK = 8
+# The lines under the answer a refusal quotes.
+_UNDER_SHOWN = 3
 
 
 def _headers(log: str) -> list[tuple[int, TaskLine]]:
@@ -210,26 +218,46 @@ def task_lines(log: str) -> list[TaskLine]:
     return [task for _, task in _headers(log)]
 
 
-def _answer(block: list[str], module: str) -> str | None:
-    """The answer in the lines below the question's header, or None if they are not the block.
+def _answer(lines: list[str], module: str) -> tuple[str, list[str]] | None:
+    """The answer in the lines below the question's header, and the lines printed under it.
 
     Read by position, not searched for: a ``buildDir:`` line anywhere else,
     whoever printed it, is not an answer. The answer itself is taken as
     printed, trailing blanks included -- they are part of a directory's name.
+
+    Under the answer, before the blank line that closes the block, are the
+    lines a build-finished listener printed when the question's task was the
+    build's last; none of them is blank, a task header or another answer.
+    They are returned for the caller to tell from the rest of a name that
+    holds a line feed.
+
+    Returns:
+        The answer and the lines under it, or None if the lines are not the block.
     """
     banner = f"Project '{module}'"
-    if len(block) < _ANSWER_BLOCK:
+    if len(lines) < _ANSWER_HEAD:
         return None
-    blank, rule, project, ruled, spaced, answer, closing, following = block[:_ANSWER_BLOCK]
+    blank, rule, project, ruled, spaced, answer = lines[:_ANSWER_HEAD]
     shaped = (
-        blank == spaced == closing == ""
+        blank == spaced == ""
         and rule == ruled == _RULE
         and (project == banner or project.startswith(f"{banner} - "))
         and answer.startswith(_ANSWER)
         and len(answer) > len(_ANSWER)
-        and following != ""
     )
-    return answer.removeprefix(_ANSWER) if shaped else None
+    if not shaped:
+        return None
+    under = []
+    for line in lines[_ANSWER_HEAD:]:
+        if line.startswith(_ANSWER):
+            return None
+        if line == "" or _TASK_LINE.fullmatch(line.rstrip()):
+            break
+        under.append(line)
+    closing = lines[_ANSWER_HEAD + len(under) : _ANSWER_HEAD + len(under) + 2]
+    if len(closing) < 2 or closing[0] != "" or closing[1] == "":
+        return None
+    return answer.removeprefix(_ANSWER), under
 
 
 def build_dir_question(module: str) -> list[str]:
@@ -745,20 +773,23 @@ class ApkRequest:
                 "replaces or skips it, output Gradle printed in two parts), then rerun.",
                 searched=searched,
             )
-        block = log.split("\n")[number + 1 : number + 1 + _ANSWER_BLOCK]
-        answer = _answer(block, module)
-        if answer is None:
+        below = log.split("\n")[number + 1 :]
+        read = _answer(below, module)
+        if read is None:
+            block = below[:_ANSWER_BLOCK]
             self.refuse(
                 "unknown_build_directory",
                 f"what `{header}` printed is not the block Gradle 8.13 was recorded "
                 f"printing (a blank line, a rule, `Project '{module}'`, a rule, a blank "
-                f"line, `{_ANSWER}<path>`, one blank line): {block!r}",
+                f"line, `{_ANSWER}<path>`, any lines a listener printed under it, one "
+                f"blank line): {block!r}",
                 "Read the log for what else printed there. The block is read as Gradle "
                 "8.13 prints it at its default log level, for a project whose description, "
                 "if it has one, is a single line; otherwise install the APK yourself with "
                 "`adb install`.",
                 searched=searched,
             )
+        answer, under = read
         if answer == "null":
             # What Gradle prints for a property it does not have (recorded:
             # gradle_properties_no_such_property): `<name>: null`.
@@ -827,6 +858,74 @@ class ApkRequest:
                 "directory, or the path is too long to open",
                 "Install the APK yourself with `adb install`.",
                 searched=[*searched, str(build_dir)],
+            )
+        # A build directory whose name holds a line break prints as the answer
+        # and more: lines under it, blank ones among them (the log is read
+        # with universal newlines, so a carriage return breaks a line too).
+        # So does the answer with what a build-finished listener printed when
+        # the question's task ran last (recorded:
+        # assemble_debug_located_build_finished). The rest of such a name is
+        # beside the answer's last name, in the directory the answer is
+        # spelled in -- which is the build directory's own parent only for an
+        # answer spelled as it folds (``build/`` and LF LF ``more`` prints as
+        # ``build/``, a blank line and ``more``), and is inside the project
+        # only for a build directory below the project's own. Gradle prints
+        # the directory as it resolved it, folded.
+        if spelling != str(printed):
+            why = (
+                f"the answer is not spelled as it folds ({printed}), so the rest of such a "
+                f"name could be in a directory other than {printed.parent}"
+            )
+        elif build_dir == root:
+            why = "the answer is the project's own directory, and what is beside it is not read"
+        elif under and not reached:
+            why = f"no directory is at {spelling!r}"
+        else:
+            why = None
+        if why is not None:
+            shown = f"{under[:_UNDER_SHOWN]!r}" + (
+                f" and {len(under) - _UNDER_SHOWN} more" if len(under) > _UNDER_SHOWN else ""
+            )
+            printed_under = f" with {shown} under it" if under else ""
+            self.refuse(
+                "unknown_build_directory",
+                f"the log answers `{_ANSWER}{answer}`{printed_under}; a build directory whose "
+                "name holds a line feed prints as its first line and more, and a listener that "
+                f"printed when the build finished puts its lines under the answer. {why}, so "
+                "the log does not say which Gradle meant",
+                "Read the log for what printed under the answer, or install the APK "
+                "yourself with `adb install`.",
+                searched=[*searched, spelling],
+            )
+        # That directory -- the verified one's parent: inside the project, no
+        # link on the way -- is listed once, and a name there with a line break
+        # in it refuses the answer. No name is compared: the file system may
+        # have matched the printed spelling in another case or normalization.
+        parent = build_dir.parent
+        try:
+            entries = os.listdir(parent)  # noqa: PTH208 -- the names as they are
+        except (FileNotFoundError, NotADirectoryError):
+            entries = []
+        except OSError as error:
+            self.refuse(
+                "unknown_build_directory",
+                f"module {module} builds in {build_dir}, and the directory that holds it "
+                f"cannot be listed ({error}), so a name there that continues it past a line "
+                "feed cannot be ruled out",
+                "Install the APK yourself with `adb install`.",
+                searched=[*searched, str(parent)],
+            )
+        broken = sorted(entry for entry in entries if "\n" in entry or "\r" in entry)
+        if broken:
+            more = f" (and {len(broken) - 1} more)" if len(broken) > 1 else ""
+            self.refuse(
+                "unknown_build_directory",
+                f"{str(parent / broken[0])!r} is beside the build directory{more}: a build "
+                "directory whose name holds a line feed or carriage return prints as its "
+                "first line and more, so the log does not say which Gradle meant",
+                "Read the log for what printed under the answer, or install the APK "
+                "yourself with `adb install`.",
+                searched=[*searched, str(parent)],
             )
         return build_dir
 

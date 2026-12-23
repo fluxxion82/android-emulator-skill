@@ -668,6 +668,9 @@ HANDOFFS = {
 # arguments, complete. A collector that stopped seeing one would make the loop
 # section look uncovered, or, worse, covered by nothing; so it is held to this.
 LOOP_TEST_BASELINE = (
+    ("build_and_test.py", ()),
+    ("build_and_test.py", ("--activity", "--module", "--observe", "--project", "--run")),
+    ("build_and_test.py", ("--get-errors",)),
     ("build_and_test.py", ("--get-errors",)),
     ("build_and_test.py", ("--get-errors",)),
     ("build_and_test.py", ("--project",)),
@@ -810,6 +813,7 @@ def test_the_loop_section_extractor_returns_exactly_the_documented_commands():
     assert _normalise(loop_commands(skill_md)) == [
         ("build_and_test.py", ("--get-errors",)),
         ("build_and_test.py", ("--project",)),
+        ("build_and_test.py", ("--project", "--run")),
         ("navigator.py", ("--find-text", "--tap")),
         ("screen_mapper.py", ()),
         ("screen_mapper.py", ()),

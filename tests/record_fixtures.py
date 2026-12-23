@@ -5346,6 +5346,114 @@ def _launch_crash_long_trace(_scratch: Path, serial: str, extra: dict) -> Captur
     return launched
 
 
+# What `build_and_test --run` sends: the app stopped first (`-S`), the launch
+# pinned to the user whose uid it reads, and the launcher component with the
+# category a launcher sends. An explicit --activity is sent with MAIN alone.
+_MAIN = "android.intent.action.MAIN"
+_RUN_START_DEFAULT = (
+    "-S",
+    "--user",
+    "0",
+    "-n",
+    _DEFAULT_ACTIVITY,
+    "-a",
+    _MAIN,
+    "-c",
+    _LAUNCHER_CATEGORY,
+)
+_RUN_START_CRASH = ("-S", "--user", "0", "-n", _CRASH_ON_LAUNCH, "-a", _MAIN)
+
+
+def _killed_after_mark(records: bytes, server: str, pid: str) -> list[str]:
+    """system_server's `Killing <pid>:<package>/...` sentences after the mark."""
+    mark = _mark_index(records)
+    said = []
+    for index, (writer, raw) in enumerate(_split_records(records)):
+        tag, message = _tag_and_message(raw)
+        if (
+            index > mark
+            and tag == "ActivityManager"
+            and str(writer) == server
+            and message.startswith(f"Killing {pid}:{COMPOSE_PACKAGE}/")
+        ):
+            said.append(message.strip())
+    return said
+
+
+def _launch_stop_running(name: str, intent: tuple[str, ...], activity: str, *, crashes: bool):
+    """`am start -W <intent>` (with -S) while the fixture app is already running.
+
+    The app is first launched plainly and left running; then the window is
+    opened and the `-S` launch sent. Refused unless: the current user is 0
+    (the user the intent names), `am` said it stopped the package, the old
+    process was killed in the window by system_server and one new process
+    started for ``activity``, and it crashed or not as ``crashes`` says.
+    The manifest also keeps what `--run` reads first, from this install: the
+    current user, the package's uid for that user, the launcher component.
+    """
+
+    def capture(_scratch: Path, serial: str, extra: dict) -> Capture:
+        _scaffold_installed(serial)
+        _run(["shell", "am", "force-stop", COMPOSE_PACKAGE], serial)
+        _am_start(serial, _DEFAULT_ACTIVITY)
+        time.sleep(2)
+        before = _pidof(serial, COMPOSE_PACKAGE)
+        old = before.text.strip()
+        if before.returncode != 0 or not old.isdigit():
+            raise CaptureError(f"{COMPOSE_PACKAGE} is not running before the launch: {old!r}")
+        current = _run(["shell", "am", "get-current-user"], serial, timeout=15)
+        if current.text.strip() != "0":
+            raise CaptureError(f"the current user is {current.text!r}; the intent names user 0")
+        # What `--run` reads before it launches, in this run, so a replay of the
+        # window is given the uid and the component of this install.
+        listing = ["shell", "cmd", "package", "list", "packages", "-U", "--user", "0"]
+        resolve = [
+            "shell",
+            "cmd",
+            "package",
+            "resolve-activity",
+            "--brief",
+            "-c",
+            _LAUNCHER_CATEGORY,
+        ]
+        extra["current_user"] = _shown("adb shell am get-current-user", current)
+        extra["package_uid_listing_user"] = _shown(
+            f"adb {' '.join(listing)} {COMPOSE_PACKAGE}",
+            _run([*listing, COMPOSE_PACKAGE], serial, timeout=15),
+        )
+        extra["resolve_launcher"] = _shown(
+            f"adb {' '.join(resolve)} {COMPOSE_PACKAGE}",
+            _run([*resolve, COMPOSE_PACKAGE], serial, timeout=15),
+        )
+        _run(["logcat", "-c"], serial)
+        _run(_LOG_RUN_MARK, serial)
+        extra["device_wall_time_at_launch"] = _device_wall_time(serial)
+        extra["running_before"] = _shown(f"adb shell pidof {COMPOSE_PACKAGE}", before)
+        launched = _am_start_w(serial, intent)
+        if not launched.text.startswith(f"Stopping: {COMPOSE_PACKAGE}"):
+            raise CaptureError(f"am did not say it stopped the app: {launched.text[:200]!r}")
+        time.sleep(3)
+        extra["pidof_after"] = _shown(
+            f"adb shell pidof {COMPOSE_PACKAGE}", _pidof(serial, COMPOSE_PACKAGE)
+        )
+        records = _run_window(serial, extra, (COMPOSE_PACKAGE,), (old,))
+        started = extra["started_pids"][COMPOSE_PACKAGE]
+        launches = _launches_after_mark(records, extra["system_server_pid"], activity)
+        if len(started) != 1 or started == [old] or launches != [(started[0], crashes)]:
+            raise CaptureError(f"expected one new process, crashed={crashes}: {launches}")
+        if _fatal_pids_after_mark(records) != (started if crashes else []):
+            raise CaptureError(f"unexpected crashes: {_fatal_pids_after_mark(records)}")
+        killed = _killed_after_mark(records, extra["system_server_pid"], old)
+        if len(killed) != 1:
+            raise CaptureError(f"expected one Killing of the old process {old}: {killed}")
+        extra["old_pid"] = old
+        extra["old_pid_killed"] = killed[0]
+        _stash_twin(name, records, dict(extra))
+        return launched
+
+    return capture
+
+
 def _crash_pids(serial: str) -> set[str]:
     """The pids the crash buffer names for the fixture app's own FATAL EXCEPTIONs.
 
@@ -10813,6 +10921,90 @@ FIXTURES: list[Fixture] = [
             "crash_records, how many records the crash took."
         ),
         capture_bytes=_twin("launch_crash_long_trace_records", "am_start_w_crash_long_trace"),
+    ),
+    Fixture(
+        name="am_start_w_stop_running",
+        emulator_only=True,
+        args=["shell", "am", "start", "-W", *_RUN_START_DEFAULT],
+        command=(
+            f"adb install {SCAFFOLD_APK} (neither fixture package installed); adb shell am "
+            f"start -W -n {_DEFAULT_ACTIVITY} (left running); adb logcat -c; "
+            f"adb shell log -t {_WINDOW_TAG} {_RUN_WINDOW_MARK}; "
+            f"adb shell am start -W {' '.join(_RUN_START_DEFAULT)}"
+        ),
+        description=(
+            "The launch `build_and_test --run` sends for the launcher activity, over the app "
+            "already running: -S stops the package first (`Stopping:`), --user pins it to "
+            "the user whose uid was read, and the intent carries the LAUNCHER category. The "
+            "window is launch_stop_running_records, from the same run."
+        ),
+        capture_with=_launch_stop_running(
+            "launch_stop_running_records", _RUN_START_DEFAULT, "DefaultActivity", crashes=False
+        ),
+        record_both_streams=True,
+        timeout=600,
+        teardown=[["shell", "am", "force-stop", COMPOSE_PACKAGE]],
+    ),
+    Fixture(
+        name="launch_stop_running_records",
+        emulator_only=True,
+        ext="bin",
+        args=["logcat", "-d", "-B"],
+        command=(
+            "recorded in am_start_w_stop_running's run, 3 s after the launch: adb logcat -d "
+            "-B, host-filtered as launch_fresh_install_records is, the old process's records "
+            "kept too"
+        ),
+        description=(
+            "The window of a -S launch over a running app: system_server's `Force stopping`, "
+            "its `Killing <old pid>` and the new process's `Start proc`, then no crash. The "
+            "manifest carries the oracles of launch_fresh_install_records, the old pid and "
+            "the Killing sentence."
+        ),
+        capture_bytes=_twin("launch_stop_running_records", "am_start_w_stop_running"),
+    ),
+    Fixture(
+        name="am_start_w_stop_running_crash",
+        emulator_only=True,
+        args=["shell", "am", "start", "-W", *_RUN_START_CRASH],
+        command=(
+            f"adb install {SCAFFOLD_APK} (neither fixture package installed); adb shell am "
+            f"start -W -n {_DEFAULT_ACTIVITY} (left running); adb logcat -c; "
+            f"adb shell log -t {_WINDOW_TAG} {_RUN_WINDOW_MARK}; "
+            f"adb shell am start -W {' '.join(_RUN_START_CRASH)}"
+        ),
+        description=(
+            "The launch `build_and_test --run --activity .CrashOnLaunchActivity` sends, over "
+            "the app already running: -S, --user, MAIN and no category. The activity throws "
+            "in onCreate; the window is launch_stop_running_crash_records, from the same run."
+        ),
+        capture_with=_launch_stop_running(
+            "launch_stop_running_crash_records",
+            _RUN_START_CRASH,
+            "CrashOnLaunchActivity",
+            crashes=True,
+        ),
+        record_both_streams=True,
+        timeout=600,
+        teardown=[["shell", "am", "force-stop", COMPOSE_PACKAGE]],
+    ),
+    Fixture(
+        name="launch_stop_running_crash_records",
+        emulator_only=True,
+        ext="bin",
+        args=["logcat", "-d", "-B"],
+        command=(
+            "recorded in am_start_w_stop_running_crash's run, 3 s after the launch: adb "
+            "logcat -d -B, host-filtered as launch_fresh_install_records is, the old "
+            "process's records kept too"
+        ),
+        description=(
+            "The window of a -S launch over a running app whose new process crashes: the old "
+            "process killed by the stop, the new one started and its FATAL EXCEPTION. The "
+            "manifest carries the oracles of launch_crash_on_launch_records, the old pid and "
+            "the Killing sentence."
+        ),
+        capture_bytes=_twin("launch_stop_running_crash_records", "am_start_w_stop_running_crash"),
     ),
     Fixture(
         name="pidof_after_crash_on_launch",
