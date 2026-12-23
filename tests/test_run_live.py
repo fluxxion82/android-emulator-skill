@@ -82,6 +82,12 @@ def _run(copy: Path, device: str, *argv: str) -> tuple[subprocess.CompletedProce
     return result, json.loads(result.stdout)
 
 
+def _why(answer: dict) -> str:
+    """The parts of a --run answer that say why it ended where it did, for a failed assertion."""
+    keys = ("stage", "verdict", "error", "remedy", "artifact", "adb_error", "launch")
+    return json.dumps({key: answer.get(key) for key in keys}, indent=1, default=str)
+
+
 def _observe(line: str) -> None:
     """Print ``line`` and append it to the lane's report; never raise over the report."""
     with contextlib.suppress(OSError, ValueError):
@@ -96,8 +102,10 @@ def test_a_clean_launch_is_exit_0_with_its_process_in_the_window(
 ):
     result, answer = _run(compose_copy, emulator_only_device)
 
-    assert result.returncode == 0, answer
-    assert (answer["success"], answer["stage"], answer["verdict"]) == (True, None, "clean")
+    assert result.returncode == 0, _why(answer)
+    assert (answer["success"], answer["stage"], answer["verdict"]) == (True, None, "clean"), _why(
+        answer
+    )
     assert answer["serial"] == emulator_only_device
     assert answer["application_id"] == PACKAGE
     launch = answer["launch"]
@@ -125,8 +133,12 @@ def test_a_crash_on_launch_is_exit_1_at_observe_with_its_evidence(
         compose_copy, emulator_only_device, "--activity", ".CrashOnLaunchActivity"
     )
 
-    assert result.returncode == 1, answer
-    assert (answer["success"], answer["stage"], answer["verdict"]) == (False, "observe", "crashed")
+    assert result.returncode == 1, _why(answer)
+    assert (answer["success"], answer["stage"], answer["verdict"]) == (
+        False,
+        "observe",
+        "crashed",
+    ), _why(answer)
     crash, *_ = answer["observation"]["crashes"]
     assert crash["serial"] == emulator_only_device and crash["package"] == PACKAGE
     assert crash["exception"] == "java.lang.RuntimeException", crash
