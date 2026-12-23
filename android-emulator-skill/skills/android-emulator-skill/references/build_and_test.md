@@ -70,7 +70,76 @@ detail: what each mode does, what it prints, and how it fails.
   variants to pass instead (`--variant freeDebug` or `--variant proDebug`), one per invocation;
   `--json` adds `serial` and `device_task` to a unit run's keys
 
+## `--run`: did the app survive its launch?
+
+`--run` (not with `--test` or `--instrumented`, nor `--suite`) builds the debug variant (or
+`--variant`), installs it, launches it and watches the crash buffer for a bounded window. It
+answers one question: did a Java crash (`AndroidRuntime`) of the app's default-named process
+happen between just before the launch and `--observe` seconds after it (default 30, 3 to 600).
+
+```bash
+python3 "$SKILL_DIR/scripts/build_and_test.py" --project . --module :app --run
+python3 "$SKILL_DIR/scripts/build_and_test.py" --project . --run --activity .Main --observe 10
+```
+
+The device is chosen before Gradle starts: `--serial` exactly as `adb devices` prints it, or the
+one ready emulator. A phone is used only when named; several emulators and no `--serial` exit
+**1**, none ready exits **3**. A usage error (`--activity` or `--observe` without `--run`, a run
+flag beside `--get-errors`/`--get-warnings`/`--get-log`/`--list-builds`, an `--observe` out of
+range) exits **2** before anything runs or the cache directory is made.
+
+The run stops at the first stage that fails, and the answer names it (`stage`):
+
+| Stage | What it does | Fails when |
+|---|---|---|
+| `build` | `assemble<Variant>`, asked where the module builds (`--module` saves Gradle a second run) | Gradle fails or times out |
+| `artifact` | the APK that build produced and its `applicationId` | no supported, verified APK (refused, exit 1, with the build id) |
+| `install` | `adb install -r -t` | the tool's own reason, both streams kept |
+| `launch` | the user the launch runs as, the launcher activity (or `--activity`), then `am start -W -S --user U` | no launcher activity (or its lookup failed), Android did not accept the launch, or `am start` did not answer in time (`accepted: null`; the window still runs) |
+| `observe` | one window over the crash buffer, opened before the launch is sent | a Java crash (exit 1), the window could not be opened (nothing is launched), or it could not decide ("unknown") |
+
+- `-S` force-stops the app first, so the launch starts a new process; without it a running app is
+  only brought forward and there is no new process to watch. The launcher activity is sent with
+  the `LAUNCHER` category, as a launcher sends it; an `--activity` (`.Main`, a full class name or
+  `<applicationId>/<class>`; another package is refused before anything is installed) without one.
+- In what is decided, the order is: the device lost (exit **3**, any crash already read kept); a
+  Java crash (stage `observe`, exit 1, the launch's own result kept beside it, since an activity
+  that throws can still be `Status: ok`, or not be accepted at all); then the first failed stage,
+  an adb error there included (exit 1: adb unable to choose between devices, or not found, is not
+  a device lost); then a launch Android did not accept; then a window that could not decide. A launch that timed
+  out (`ANDROID_EMU_RUN_LAUNCH_TIMEOUT`, default 60s) is still watched to its end.
+- A crash counts only when the window ties its process to the app: system_server's `Start proc` of
+  that pid under the app's uid for the launch's user, or a uid-checked kill after it (which is how
+  a process that began before the window is tied). With no crash verified, a crash neither ties,
+  an unreadable crash record, a read that failed, a different boot at the close, or a final read
+  that came too late make the window "unknown", never clean; a verified crash stays `crashed`
+  with those kept as reasons. The answer gives the reasons and how long after the launch it read
+  (`covered_after_launch`).
+- Clean prints `Run: OK on <serial>: no Java (AndroidRuntime) crash of <app>'s default-named process
+  observed from just before the launch to Ns after it; ANRs and native crashes were not assessed
+  [build-…]`. That is the whole claim: other processes of the app (`:remote`, custom names) are not
+  watched, the device is probed between reads so a reconnect between two probes can go unseen, and
+  a run during a user switch can hang until the launch's bound.
+- A crash prints `Run: CRASHED at observe on <serial>: <Exception> in <app> (pid N) at <frame>:
+  <message> [build-…]` and `Next:` with the `--get-errors` command. That shows each crash with its
+  device, pid, uid, thread, what system_server said that ties it to the app (its start, its end),
+  and its whole trace as read. When the process's end was not in the window the trace may go on
+  past what was read, and it says so. If the device goes after a crash was read, the refusal's
+  remedy carries the same `--get-errors` command.
+- One save at the end keeps the whole run under one build id: every Gradle run's log
+  (`--get-log`), the crashes ahead of the build's errors (`--get-errors`; no cap cuts a crash), and
+  the answer. If that save fails, the answer and its exit stand; it says `not cached` and prints no
+  id and no next step.
+- `--json`: `success`, `stage`, `verdict` (`crashed`/`clean`/`unknown`; `unknown` too for a window
+  that could not be opened; null when the run stopped before the window), `build_id`, `cache_error`, `serial`, `application_id`, `apk`, `artifact` (why no APK was
+  selected), `gradle` (`success`, `runs`, `apk_run`), `install`, `target` (`user`, `uid`), `launch`
+  (`attempted`, `requested`, `launcher`, `lookup`, `stopped`, `accepted`, `status`, `reported`,
+  `error`, `output`), `observation` (`crashes`, `reasons`, `covered_after_launch`, `pids`,
+  `lifecycle`, `not_assessed`, `limits`), `adb_error` (`stage`, `type`, `error`, `device_lost`),
+  `errors`. A refusal after the build (no APK, an `--activity` of another package, adb failing)
+  carries all of these beside `error` and `remedy`.
+
 ## Where the code is
 
 The build system lives in the `gradle/` subpackage (`builder`, `results`, `cache`,
-`config`, `reporter`), used by `build_and_test.py`.
+`config`, `reporter`, and `run` for `--run`'s stages), used by `build_and_test.py`.

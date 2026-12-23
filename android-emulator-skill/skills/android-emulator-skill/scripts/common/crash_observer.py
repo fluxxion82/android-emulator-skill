@@ -57,7 +57,7 @@ from datetime import tzinfo
 
 import crash_triage
 
-from common import adb_exec, dump_read, log_lifecycle, logcat
+from common import adb_exec, cli, dump_read, log_lifecycle, logcat
 from common.device_utils import get_system_server_pid
 from common.env_config import env_int
 
@@ -109,10 +109,14 @@ def crash_lines(record: logcat.LogRecord, tz: tzinfo | None = None) -> list[str]
 
 @dataclass(frozen=True)
 class CrashReading:
-    """One crash's records read as a Java crash, or why they are not one."""
+    """One crash's records read as a Java crash, or why they are not one.
+
+    ``lines`` is what was read: each record as :func:`crash_lines` prints it.
+    """
 
     crash: crash_triage.Crash | None
     problem: str | None
+    lines: tuple[str, ...] = ()
 
 
 def read_crash_block(
@@ -157,7 +161,7 @@ def read_crash_block(
         return no("it names no exception")
     if not crash.frames:
         return no("it holds no stack frame")
-    return CrashReading(crash, None)
+    return CrashReading(crash, None, tuple(lines))
 
 
 # --- what a window found -----------------------------------------------------
@@ -181,7 +185,10 @@ class VerifiedCrash:
     ``ended_by`` is system_server's sentence that the process ended, read
     after the crash; ``None`` when the window closed first (a crash dialog can
     keep the process alive), so records continuing the trace may be unread.
-    ``record_count`` is how many crash records it was read from.
+    ``record_count`` is how many crash records it was read from. ``trace`` is
+    what they said, line by line in log order without logcat's header, its
+    controls escaped: ``Caused by:`` and ``... N more`` stay where the runtime
+    wrote them, which ``crash``'s separate frame and extra-line lists do not.
     """
 
     pid: str
@@ -193,6 +200,12 @@ class VerifiedCrash:
     opened_by: LifecycleEvent | None
     ended_by: LifecycleEvent | None
     record_count: int
+    trace: tuple[str, ...] = ()
+
+
+# Every line of a verified crash is AndroidRuntime's (read_crash_block refuses
+# any other tag), so its header ends at the one place this occurs.
+_CRASH_HEADER_END = f" {crash_triage.CRASH_TAG}: "
 
 
 @dataclass(frozen=True)
@@ -229,6 +242,7 @@ class Observation:
     unresolved_crash_records: int
     unresolved_lines: int
     boot_id: str
+    # The first refusal that cut the window short or left its close unread.
     failure: dump_read.ReadRefusedError | None = None
     device_lost: dump_read.DeviceGoneError | None = None
     unreadable: list[tuple[str, str]] = field(default_factory=list)
@@ -361,7 +375,7 @@ class Observer:
                 records, cursor, began = self._reader.read(cursor, last, start_by=spent)
             except dump_read.DeviceGoneError as error:
                 device_lost = error
-                window.reason("device_lost", f"the device went during the window ({error})")
+                window.reason(*_gone(error, "during the window"))
                 break
             except dump_read.ReadTooLateError as error:
                 window.reason("late_final_read", f"a read was not finished in time: {error}")
@@ -393,8 +407,10 @@ class Observer:
                 closing = self._boot_id(self.serial)
             except dump_read.DeviceGoneError as error:
                 device_lost = error
-                window.reason("device_lost", f"the device went before the window closed ({error})")
+                window.reason(*_gone(error, "before the window closed"))
             except (dump_read.ReadRefusedError, OSError) as error:
+                if failure is None and isinstance(error, dump_read.ReadRefusedError):
+                    failure = error  # with its cause: adb's own error, when adb failed
                 window.reason("boot_unknown", f"the boot at the close could not be read: {error}")
             else:
                 if closing != self._boot:
@@ -412,6 +428,18 @@ class Observer:
             failure=failure,
             device_lost=device_lost,
         )
+
+
+def _gone(error: dump_read.DeviceGoneError, when: str) -> tuple[str, str]:
+    """The reason a device error ended the window: a device lost only when it is one.
+
+    dump_read raises DeviceGoneError for every device error adb names; one
+    unable to choose between devices is not the device going, and is said as
+    what it is (``cli.exit_code_for`` is the one rule, as at every CLI).
+    """
+    if cli.exit_code_for(error.error) == cli.EXIT_DEVICE_UNAVAILABLE:
+        return "device_lost", f"the device went {when} ({error})"
+    return "adb_failed", f"adb failed {when} ({error})"
 
 
 def _not_run(error: OSError) -> dump_read.ReadRefusedError:
@@ -592,6 +620,7 @@ class _Window:
                     opened_by=block.opened_by,
                     ended_by=block.ended_by,
                     record_count=len(block.records),
+                    trace=tuple(line.partition(_CRASH_HEADER_END)[2] for line in reading.lines),
                 )
             )
         return crashes

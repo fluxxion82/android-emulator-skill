@@ -455,6 +455,57 @@ def test_the_run_launch_pins_the_user_and_reads_the_report(adb, profile):
     assert result.error is None
 
 
+def _recorded_launch(profile: str, name: str) -> list[str]:
+    """The `am start` argv ``name`` was recorded with: the last command of its manifest line."""
+    words = _entry(profile, name)["command"].split(";")[-1].split()
+    assert words[:5] == ["adb", "shell", "am", "start", "-W"], words
+    return words[1:]
+
+
+RUN_LAUNCHES = [
+    # (recording, component asked for, whether the launcher's category is sent)
+    ("am_start_w_stop_running", f"{PACKAGE}/.DefaultActivity", True),
+    ("am_start_w_stop_running_crash", f"{PACKAGE}/.CrashOnLaunchActivity", False),
+]
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+@pytest.mark.parametrize(("name", "component", "launcher"), RUN_LAUNCHES)
+def test_a_stopping_launch_sends_what_was_recorded_and_reads_its_report(
+    adb, profile, name, component, launcher
+):
+    """`--run`'s launch: -S first, the user pinned, the LAUNCHER category for the launcher alone.
+
+    The argv is compared with the one the recording was made with, read off
+    its manifest; the report's extra `Stopping:` line is not a key.
+    """
+    fake = adb(_replayed(profile, name))
+
+    result = app_ops.launch_activity(
+        SERIAL,
+        component,
+        user=0,
+        stop=True,
+        categories=(app_ops.LAUNCHER_CATEGORY,) if launcher else (),
+    )
+
+    (call,) = fake.calls
+    assert call[:3] == ["adb", "-s", SERIAL]
+    assert call[3:] == _recorded_launch(profile, name)
+    assert result.accepted is True
+    assert (result.requested, result.reported) == (component, component)
+    assert result.stopped is True
+    assert "stopping" not in result.report
+
+
+def test_a_launch_that_does_not_stop_says_so(adb):
+    adb(_replayed("emulator-api35", "am_start_w_user_current"))
+
+    result = app_ops.launch_activity(SERIAL, f"{PACKAGE}/.DefaultActivity", user=0)
+
+    assert result.stopped is False
+
+
 def test_an_alias_is_reported_apart_from_what_was_asked(adb):
     adb(_replayed("emulator-api35", "am_start_wait_settings"))
 

@@ -22,6 +22,13 @@ Ground truth, recorded on emulator-api33 and emulator-api35:
   reports a component other than the one asked for
   (``am_start_wait_settings``); a class that does not exist exits 1 with its
   diagnostic on stdout and stderr empty (``am_start_wait_missing``).
+- ``am start -W -S``: ``Stopping: <package>`` as stdout's first line, then the
+  same report. Over a running app the window holds the old process killed and
+  a new pid started (``am_start_w_stop_running``, ``_crash``); the report says
+  ``LaunchState: COLD`` for the launcher activity and ``UNKNOWN (0)`` for the
+  one that crashes on launch, so the new process is the window's evidence, not
+  the report's. Without ``-S`` the running process is brought forward, WARM,
+  the same pid (seen by hand).
 - ``cmd package resolve-activity --brief -c LAUNCHER <package>``: the
   component on stdout's last line, or ``No activity found`` with exit 0.
 - ``am get-current-user``: the user id and a newline.
@@ -39,6 +46,7 @@ mismatch is reported with adb's own reason, for the caller to act on.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from . import adb_exec
@@ -53,7 +61,7 @@ INSTALL_TIMEOUT_SECONDS = 300
 # manifest entry.
 PER_USER_RANGE = 100000
 
-_LAUNCHER_CATEGORY = "android.intent.category.LAUNCHER"
+LAUNCHER_CATEGORY = "android.intent.category.LAUNCHER"
 _MAIN_ACTION = "android.intent.action.MAIN"
 
 # The keys ``am start -W`` reports, lowercased.
@@ -303,16 +311,24 @@ class LaunchResult:
         """``Status: ok``: Android accepted the launch. Not that the app survived it."""
         return self.call.returncode == 0 and (self.status or "").lower() == "ok"
 
+    @property
+    def stopped(self) -> bool:
+        """Whether ``am`` said it stopped the package first (``-S``): ``Stopping: <package>``."""
+        lines = self.call.stdout.splitlines()
+        return bool(lines) and lines[0].strip() == f"Stopping: {self.requested.partition('/')[0]}"
+
 
 def launch_activity(
     serial: str,
     component: str,
     *,
     user: int | None = None,
+    stop: bool = False,
+    categories: Sequence[str] = (),
     extras: dict[str, str] | None = None,
     timeout: float | None = None,
 ) -> LaunchResult:
-    """``am start -W [--user U] -n <component> -a MAIN [--es K V ...]``.
+    """``am start -W [-S] [--user U] -n <component> -a MAIN [-c CATEGORY ...] [--es K V ...]``.
 
     Every part is quoted for the shell running on the device: adb joins the
     argv into one string and the device's ``sh -c`` re-parses it.
@@ -322,15 +338,22 @@ def launch_activity(
         component: ``package/class``.
         user: Pin the launch to this user, so the user whose uid the caller
             read is the user the launch runs as.
+        stop: Pass ``-S``: force-stop the package first, so the launch starts
+            a new process rather than bringing a running one forward.
+        categories: Intent categories, sent as ``-c CATEGORY`` after the
+            action: :data:`LAUNCHER_CATEGORY` for the launcher component, as
+            a launcher sends it.
         extras: Intent string extras, sent as ``--es KEY VALUE``.
         timeout: Seconds to allow; adb_exec's default when None.
 
     Raises:
         adb_exec.DeviceError: The device could not be reached.
     """
+    stopping = [quote_for_device_shell(flag) for flag in ("-S",) if stop]
     pinned = [
         quote_for_device_shell(part) for part in (("--user", str(user)) if user is not None else ())
     ]
+    categorized = [quote_for_device_shell(part) for name in categories for part in ("-c", name)]
     extra_args = [
         quote_for_device_shell(part)
         for key, value in (extras or {}).items()
@@ -340,11 +363,13 @@ def launch_activity(
         "am",
         "start",
         "-W",
+        *stopping,
         *pinned,
         "-n",
         quote_for_device_shell(component),
         "-a",
         _MAIN_ACTION,
+        *categorized,
         *extra_args,
         serial=serial,
         timeout=timeout,
@@ -397,7 +422,7 @@ def resolve_launcher(serial: str, package: str) -> LauncherResolution:
         "resolve-activity",
         "--brief",
         "-c",
-        _LAUNCHER_CATEGORY,
+        LAUNCHER_CATEGORY,
         quote_for_device_shell(package),
         serial=serial,
     )

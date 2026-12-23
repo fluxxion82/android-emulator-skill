@@ -385,6 +385,8 @@ LAUNCH_WINDOWS = [
     "launch_same_app_crash_before_window_records",
     "launch_other_app_crash_in_window_records",
     "launch_crash_long_trace_records",
+    "launch_stop_running_records",
+    "launch_stop_running_crash_records",
 ]
 RUN_FIXTURES = sorted(
     f.name
@@ -524,8 +526,9 @@ def _fatal(records) -> list[logcat.LogRecord]:
 def test_both_emulator_profiles_recorded_every_run_fixture():
     # 18 from PR 2; PR 5b added the `-r -t` installs (five, with the unsigned
     # refusal's stderr) and the launch pinned to the current user; PR 5c the
-    # launch whose trace outgrows a record, and its window.
-    assert len(RUN_FIXTURES) == 26
+    # launch whose trace outgrows a record, and its window; PR 5d the two
+    # launches `--run` sends over a running app (-S), and their windows.
+    assert len(RUN_FIXTURES) == 30
     for profile in PROFILES:
         names = {e["name"] for e in _profile(profile).manifest["fixtures"]}
         assert not set(RUN_FIXTURES) - names, profile
@@ -731,6 +734,7 @@ def test_a_crash_loop_is_three_processes_each_crashing_once(profile):
         ("launch_same_app_crash_before_window_records", PACKAGE),
         ("launch_other_app_crash_in_window_records", OTHER),
         ("launch_crash_long_trace_records", PACKAGE),
+        ("launch_stop_running_crash_records", PACKAGE),
     ],
 )
 def test_every_crashed_process_s_death_is_a_later_system_server_record(profile, name, package):
@@ -774,6 +778,8 @@ def test_every_crashed_process_s_death_is_a_later_system_server_record(profile, 
         ("launch_crash_before_pidof_records", "CrashOnLaunchActivity", [True]),
         ("launch_crash_loop_records", "CrashOnLaunchActivity", [True, True, True]),
         ("launch_crash_long_trace_records", "CrashLongTraceActivity", [True]),
+        ("launch_stop_running_records", "DefaultActivity", [False]),
+        ("launch_stop_running_crash_records", "CrashOnLaunchActivity", [True]),
     ],
 )
 def test_the_recorder_s_launch_check_reads_its_own_recordings(profile, name, activity, crashes):
@@ -785,6 +791,44 @@ def test_the_recorder_s_launch_check_reads_its_own_recordings(profile, name, act
         recorded.data(f"{name}.bin"), entry["system_server_pid"], activity
     )
     assert launches == list(zip(entry["started_pids"][PACKAGE], crashes, strict=True))
+
+
+STOP_RUNNING = [
+    ("am_start_w_stop_running", "launch_stop_running_records", True),
+    ("am_start_w_stop_running_crash", "launch_stop_running_crash_records", False),
+]
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+@pytest.mark.parametrize(("launch", "name", "launcher"), STOP_RUNNING)
+def test_a_stopping_launch_kills_the_running_process_before_it_starts_a_new_one(
+    profile, launch, name, launcher
+):
+    """`am start -W -S` over a running app: said first, then the old pid's uid-checked end.
+
+    `Stopping: <package>` heads stdout, and the intent echoed carries the
+    LAUNCHER category only where it was sent. In the window, system_server
+    logs `Force stopping`, then `Killing <old pid>:<package>/<uid>` for the
+    stop, then a `Start proc` of a new pid: the launch is a fresh process,
+    never the old one brought forward (seen by hand without -S: `LaunchState:
+    WARM` and the same pid).
+    """
+    text = _profile(profile).text(f"{launch}.txt")
+    entry = _device_entry(profile, name)
+    records = _after_mark(_records(profile, name))
+    server = int(entry["system_server_pid"])
+    old = entry["old_pid"]
+    (new,) = entry["started_pids"][PACKAGE]
+    said = [r.message.strip() for r in records if r.pid == server and r.tag == "ActivityManager"]
+
+    assert text.splitlines()[0] == f"Stopping: {PACKAGE}"
+    assert ("cat=[android.intent.category.LAUNCHER]" in text) is launcher
+    assert new != old
+    stopping = next(i for i, m in enumerate(said) if m.startswith(f"Force stopping {PACKAGE} "))
+    killed = said.index(entry["old_pid_killed"])
+    started = next(i for i, m in enumerate(said) if m.startswith(f"Start proc {new}:{PACKAGE}/"))
+    assert stopping < killed < started
+    assert re.match(rf"Killing {old}:{re.escape(PACKAGE)}/u0a\d+ ", said[killed])
 
 
 @pytest.mark.parametrize("profile", PROFILES)

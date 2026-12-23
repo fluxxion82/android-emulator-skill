@@ -844,6 +844,7 @@ UNKNOWN_FLAG = "--no-such-flag-anywhere"
 TYPED_USAGE_ERRORS: dict[str, tuple[str, ...]] = {
     "anr_watcher.py": ("--top", "many"),
     "app_state_capture.py": ("--log-lines", "many"),
+    "build_and_test.py": ("--run", "--observe", "soon"),
     "appearance.py": ("--font-scale", "big"),
     "emulator_boot.py": ("--timeout", "soon"),
     "emulator_create.py": ("--api", "latest"),

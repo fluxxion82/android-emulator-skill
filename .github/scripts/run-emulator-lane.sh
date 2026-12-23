@@ -36,10 +36,14 @@ DIAGNOSTICS="${REPO_ROOT}/emulator-lane-diagnostics/attempt-${LANE_ATTEMPT:-1}"
 # written on a clean run too, so it lives outside DIAGNOSTICS.
 OUTCOMES="${REPO_ROOT}/emulator-lane-outcomes/attempt-${LANE_ATTEMPT:-1}"
 export EMULATOR_LANE_INSTRUMENTED_REPORT="${OUTCOMES}/instrumented.md"
+# What tests/test_run_live.py observed (`build_and_test.py --run`: a clean
+# launch and a crash on launch), for the same summary.
+export EMULATOR_LANE_RUN_REPORT="${OUTCOMES}/run.md"
 
 cd "${REPO_ROOT}"
 mkdir -p "${DIAGNOSTICS}" "${OUTCOMES}"
 rm -f emulator-lane.log emulator-lane.summary "${EMULATOR_LANE_INSTRUMENTED_REPORT}"
+rm -f "${EMULATOR_LANE_RUN_REPORT}"
 
 # The exit status goes to a file on every exit, so the workflow retries on what
 # this script decided rather than on the runner action's pass/fail. On failure
