@@ -1,0 +1,28 @@
+{
+  "profile": "codex-cli-0.177.4",
+  "recorded_at": "2026-12-24T18:17:19Z",
+  "package": "@openai/codex",
+  "cli_version": "0.177.4",
+  "platform": "darwin",
+  "command": "python tests/verify_install.py --record",
+  "source_commit": "b10c0d415d808322209c90929e45fa52e44396d3",
+  "note": "Standard output of the agent's own CLI, as much of it as each fixture's `kept` says, from a passing run of tests/verify_install.py: an empty home, this plugin installed from a clean export of source_commit. A tool corpus, not a device profile.",
+  "fixtures": [
+    {
+      "name": "skills_instructions",
+      "file": "skills_instructions.txt",
+      "command": "codex debug prompt-input hello",
+      "kept": "the skills list alone, out of the JSON it is a string of; the home's path is <home>",
+      "sha256": "36dd082d74e46507a7146ef7efda65b2973cde2279d8c25b4aeebef9a07fa1a8",
+      "bytes": 750
+    },
+    {
+      "name": "version",
+      "file": "version.txt",
+      "command": "codex --version",
+      "kept": "verbatim",
+      "sha256": "a4133535fc3cd3904ebf8e13561cfbfd9ef3cb6e3e0f8d530ccb58eceb95e6f4",
+      "bytes": 18
+    }
+  ]
+}

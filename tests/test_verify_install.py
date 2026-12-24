@@ -37,7 +37,7 @@ def _pins() -> dict[str, str]:
 
 
 def _recorded(agent: Agent, name: str) -> str:
-    """One recorded answer of the pinned version of an agent's CLI, verbatim."""
+    """One recorded answer of the pinned version of an agent's CLI, as its manifest says it is."""
     profile = f"{agent.profile}-{_pins()[agent.package]}"
     path = verify_install.RECORDED_ROOT / profile / f"{name}.txt"
     if not path.exists():
@@ -148,24 +148,88 @@ def test_claude_codes_recorded_inventory_counts_the_one_skill():
     assert not verify_install.claude_lists(details.replace(line, f"{line} another-skill"), "")
 
 
-def test_an_answer_that_is_not_json_lists_nothing_for_codex():
-    """That Codex's own answer holds the description is the live run's to show.
+def _codex_prompt(*lists: str) -> str:
+    """The recorded skills list where Codex puts it: one string inside a JSON document.
 
-    The rendered prompt is some 70 KB of Codex's text and is not kept here, and
-    a JSON document written by hand in its place would be this test's idea of
-    Codex's answer. What can be said without one: an answer that is not JSON
-    lists nothing, and the search reaches a string at any depth of any JSON.
+    Only the list is recorded. The rest of the prompt is Codex's own
+    instructions, and the reader searches strings at any depth of any JSON.
     """
-    description = verify_install.skill_description(PACKAGE_ROOT / "skills" / SKILL)
-    assert description
-    assert not verify_install.codex_lists(
-        _recorded(BY_KEY["claude"], "plugin_details"), description
+    return json.dumps([{"content": [{"text": "another part"}, *({"text": s} for s in lists)]}])
+
+
+def _codex_list(home: Path) -> tuple[str, Path]:
+    """The recorded skills list as it reads for ``home``, and the skill directory it names."""
+    text = _recorded(BY_KEY["codex"], "skills_instructions").replace("<home>", str(home))
+    (entry,) = [line for line in text.splitlines() if line.startswith(f"- {PLUGIN}:{SKILL}: ")]
+    alias, _, rest = entry.rsplit("(file: ", 1)[1].removesuffix(")").partition("/")
+    (root,) = [line for line in text.splitlines() if line.startswith(f"- `{alias}` = ")]
+    return text, Path(root.removeprefix(f"- `{alias}` = `").removesuffix("`"), rest).parent
+
+
+@pytest.mark.parametrize("home", ["home", "a home", "a `home`"])
+def test_codexs_recorded_list_names_the_installed_skill(home, tmp_path):
+    text, skill = _codex_list(tmp_path / home)
+    assert skill.is_relative_to(tmp_path / home)
+    assert verify_install.codex_lists(_codex_prompt(text), skill)
+    assert not verify_install.codex_lists(_codex_prompt(text), skill.parent / "other")
+    assert not verify_install.codex_lists(_codex_prompt(text), tmp_path / "elsewhere" / SKILL)
+
+
+def test_a_codex_list_that_does_not_name_the_installed_skill_once_is_not_a_listing(tmp_path):
+    """Each is the recorded list with one thing changed."""
+    text, skill = _codex_list(tmp_path)
+    (entry,) = [line for line in text.splitlines() if line.startswith(f"- {PLUGIN}:{SKILL}: ")]
+    root, other_root = (
+        next(line for line in text.splitlines() if line.startswith(f"- `{alias}` = "))
+        for alias in ("r1", "r0")
     )
-    assert not verify_install.codex_lists("", description)
+    assert "(file: r1/" in entry, "the recording's alias for the plugin is not the one used here"
+    elsewhere = root.replace(str(tmp_path), "/other")
+    version = f"/{skill.parts[-3]}/"
+    other_version = entry.replace(version, "/99.98.97/")
+    changed = {
+        "the entry is gone": text.replace(f"{entry}\n", ""),
+        "the entry is there twice": text.replace(entry, f"{entry}\n{entry}"),
+        "another copy is listed too": text.replace(entry, f"{entry}\n{other_version}"),
+        "another copy is listed first": text.replace(entry, f"{other_version}\n{entry}"),
+        "another copy is listed": text.replace(entry, other_version),
+        "another plugin's skill": text.replace(f"- {PLUGIN}:", "- other:"),
+        "another skill of the plugin": text.replace(f":{SKILL}:", ":other:"),
+        "another file": text.replace("/SKILL.md)", "/OTHER.md)"),
+        "through another root": text.replace(entry, entry.replace("(file: r1/", "(file: r0/")),
+        "the roots are exchanged": text.replace(root, root.replace("`r1`", "`r0`")).replace(
+            other_root, other_root.replace("`r0`", "`r1`")
+        ),
+        "its root is gone": text.replace(f"{root}\n", ""),
+        "its root is another directory": text.replace(root, elsewhere),
+        "its root's alias is there again, after": text.replace(root, f"{root}\n{elsewhere}"),
+        "its root's alias is there again, before": text.replace(root, f"{elsewhere}\n{root}"),
+        "the list does not end": text.removesuffix("</skills_instructions>"),
+    }
+    for what, other in changed.items():
+        assert other != text, what
+        assert not verify_install.codex_lists(_codex_prompt(other), skill), what
+    # Two lists: which one a session is given is not this reader's to guess.
+    assert not verify_install.codex_lists(_codex_prompt(text, text), skill)
+    assert not verify_install.codex_lists(_codex_prompt(), skill)
+
+
+def test_an_answer_that_is_not_json_lists_nothing_for_codex(tmp_path):
+    text, skill = _codex_list(tmp_path)
+    assert not verify_install.codex_lists(text, skill)
+    assert not verify_install.codex_lists("", skill)
 
     nested = {"a": [1, None, {"b": ["x", {"c": "y"}]}], "d": "z", "e": 2.5, "f": True}
     assert sorted(verify_install._strings(nested)) == ["x", "y", "z"]
     assert verify_install._strings("alone") == ["alone"] and verify_install._strings(7) == []
+
+
+def test_the_recorded_codex_list_holds_no_path_of_the_machine_it_was_recorded_on():
+    text = _recorded(BY_KEY["codex"], "skills_instructions")
+    roots = [line.split("`")[3] for line in text.splitlines() if line.startswith("- `")]
+    assert roots
+    assert all(root.startswith("<home>/codex/") for root in roots), roots
+    assert text.count("(file: ") == text.count("(file: r"), "a skill listed by a whole path"
 
 
 # --- reading an installed tree -------------------------------------------------
@@ -390,11 +454,14 @@ def test_a_tree_that_is_not_there_is_an_error_and_not_an_empty_tree(tmp_path):
         verify_install.installed_skills(tmp_path / "no-such-directory")
 
 
-def _miniature(root: Path, *, broken: bool) -> Path:
+def _miniature(root: Path, *, broken: bool, described: bool = True) -> Path:
     """A plugin of one skill and one or two scripts: enough for `check` to compare and start."""
     skill = root / PLUGIN / "skills" / SKILL
     (skill / "scripts").mkdir(parents=True)
     real = (PACKAGE_ROOT / "skills" / SKILL / "SKILL.md").read_text(encoding="utf-8")
+    if not described:
+        (line,) = [line for line in real.splitlines(True) if line.startswith("description: ")]
+        real = real.replace(line, "")
     (skill / "SKILL.md").write_text(real, encoding="utf-8")
     (skill / "scripts" / "ok.py").write_text('print("usage: ok")\n', encoding="utf-8")
     if broken:
@@ -402,15 +469,18 @@ def _miniature(root: Path, *, broken: bool) -> Path:
     return root
 
 
-def _check_with_the_plugin_already_in_the_home(agent, fake, tmp_path, *, broken, listing=""):
+def _check_with_the_plugin_already_in_the_home(
+    agent, fake, tmp_path, *, broken, described=True, listing="", at=None
+):
     """`check` against a stub CLI whose commands all succeed, and a home this test filled.
 
     A stub cannot install anything, so the copy the agent would have made is
-    made here, where `check` will look for it: somewhere under the home.
+    made here, where `check` will look for it: somewhere under the home, or `at`.
     """
-    source = _miniature(tmp_path / "source", broken=broken)
+    source = _miniature(tmp_path / "source", broken=broken, described=described)
     home = tmp_path / "scratch" / agent.key / "home" / agent.key
-    shutil.copytree(source / PLUGIN, home / "plugins" / "cache" / "market" / PLUGIN / "1.2.3")
+    copy = at or home / "plugins" / "cache" / "market" / PLUGIN / "1.2.3"
+    shutil.copytree(source / PLUGIN, copy)
     fake.install(
         agent.cli,
         [
@@ -434,6 +504,16 @@ def test_a_script_that_does_not_start_ends_the_row_before_the_listing(agent, fak
 
 
 @pytest.mark.parametrize("agent", AGENTS, ids=IDS)
+def test_an_installed_skill_without_a_description_fails_the_row(agent, fake, tmp_path):
+    """The installed copy is the source's, byte for byte, and neither has one."""
+    outcome = _check_with_the_plugin_already_in_the_home(
+        agent, fake, tmp_path, broken=False, described=False
+    )
+    assert outcome.problems == ["the installed SKILL.md has no description in its frontmatter"]
+    assert list(agent.listing) not in fake.calls(agent.cli)
+
+
+@pytest.mark.parametrize("agent", AGENTS, ids=IDS)
 def test_a_listing_without_the_skill_fails_the_row(agent, fake, tmp_path):
     """The plugin is in the home, whole, and its scripts start: the agent still has to list it."""
     outcome = _check_with_the_plugin_already_in_the_home(agent, fake, tmp_path, broken=False)
@@ -442,8 +522,55 @@ def test_a_listing_without_the_skill_fails_the_row(agent, fake, tmp_path):
     assert list(agent.listing) in fake.calls(agent.cli)
 
 
+def test_codexs_row_passes_on_its_recorded_list_and_records_that_list_alone(
+    fake, tmp_path, monkeypatch
+):
+    """End to end, and what `--record` then writes is the recording again: the home masked,
+    nothing of the prompt around the list, and a manifest that says so."""
+    agent = BY_KEY["codex"]
+    recording = verify_install.RECORDED_ROOT / f"{agent.profile}-{_pins()[agent.package]}"
+    text, skill = _codex_list(tmp_path / "scratch" / agent.key / "home")
+    outcome = _check_with_the_plugin_already_in_the_home(
+        agent, fake, tmp_path, broken=False, listing=_codex_prompt(text), at=skill.parents[1]
+    )
+    assert outcome.problems == []
+    assert outcome.version == _pins()[agent.package] and outcome.scripts == 1
+    assert outcome.printed == {
+        "version": _recorded(agent, "version"),
+        "skills_instructions": _recorded(agent, "skills_instructions"),
+    }
+
+    monkeypatch.setattr(verify_install, "RECORDED_ROOT", tmp_path / "recorded")
+    written = verify_install.record(outcome, "the commit")
+    assert written == tmp_path / "recorded" / recording.name
+    manifest, recorded = (
+        json.loads((directory / "MANIFEST.json").read_text(encoding="utf-8"))
+        for directory in (written, recording)
+    )
+    files = {fixture["file"] for fixture in recorded["fixtures"]}
+    assert {path.name for path in written.iterdir()} == files | {"MANIFEST.json"}
+    for name in files:
+        assert (written / name).read_text("utf-8") == (recording / name).read_text("utf-8"), name
+    assert manifest["source_commit"] == "the commit"
+    # What differs from one recording to the next, and has to be there in each.
+    for key in ("source_commit", "recorded_at", "platform"):
+        assert manifest.pop(key) and recorded.pop(key), key
+    assert manifest == recorded
+
+
+def test_a_codex_list_that_names_another_copy_fails_the_row(fake, tmp_path):
+    """The skill is installed and a skill of its name is listed, from somewhere else."""
+    agent = BY_KEY["codex"]
+    text, _skill = _codex_list(tmp_path / "scratch" / agent.key / "home")
+    outcome = _check_with_the_plugin_already_in_the_home(
+        agent, fake, tmp_path, broken=False, listing=_codex_prompt(text)
+    )
+    (problem,) = outcome.problems
+    assert "does not show the skill" in problem, problem
+
+
 def test_a_row_passes_when_the_recorded_listing_is_what_the_cli_answers(fake, tmp_path):
-    """Claude Code's row end to end, on its recorded answers. Codex's listing is not recorded."""
+    """Claude Code's row end to end, on its recorded answers."""
     agent = BY_KEY["claude"]
     outcome = _check_with_the_plugin_already_in_the_home(
         agent, fake, tmp_path, broken=False, listing=_recorded(agent, "plugin_details")

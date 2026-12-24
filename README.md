@@ -38,7 +38,7 @@ afterwards, in CI, on every pull request to `main`. The check is one command fro
 | Agent | Checked with | The check |
 |---|---|---|
 | Claude Code | `@anthropic-ai/claude-code@2.1.322` | `python tests/verify_install.py --agent claude` |
-| Codex | `@openai/codex@0.170.0` | `python tests/verify_install.py --agent codex` |
+| Codex | `@openai/codex@0.177.4` | `python tests/verify_install.py --agent codex` |
 
 The check installs from a local checkout and refuses a CLI at any other version. Other
 agents may well be able to load the skill directory; none is listed until it has a check.

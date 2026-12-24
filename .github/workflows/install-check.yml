@@ -54,7 +54,7 @@ jobs:
         # guard fails a line that does not. The check below then refuses a CLI
         # whose own `--version` is not that version, whatever was installed.
         run: |
-          npm install -g @openai/codex@0.170.0
+          npm install -g @openai/codex@0.177.4
           npm install -g @anthropic-ai/claude-code@2.1.322
 
       - name: Install the plugin with each CLI and check what arrived
