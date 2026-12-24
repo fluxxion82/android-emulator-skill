@@ -42,6 +42,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from common import adb_exec, app_ops, cli, crash_observer, dump_read
+from common.device_utils import confirm_transport
 from common.env_config import env_int
 
 from .artifacts import STAGE as ARTIFACT_STAGE
@@ -92,6 +93,7 @@ def observe_seconds(text: str) -> float:
 class Device:
     """The device operations a run makes, in the order it makes them; each replaceable."""
 
+    boot_id: Callable[[str], str] = dump_read.boot_id
     install: Callable[..., app_ops.InstallResult] = app_ops.install_apk
     target_user: Callable[[str, str], app_ops.TargetUser] = app_ops.target_user
     resolve_launcher: Callable[[str, str], app_ops.LauncherResolution] = app_ops.resolve_launcher
@@ -182,6 +184,7 @@ def run_app(
     runner: BuildRunner,
     serial: str,
     *,
+    boot: str,
     clean: bool,
     activity: str | None,
     observe: float,
@@ -196,6 +199,9 @@ def run_app(
     Args:
         runner: The project's runner.
         serial: The device, already resolved (``resolve_run_device``).
+        boot: Its boot id, read before Gradle started (``chosen_boot``): a serial
+            names whatever device has it now, so the device is checked to be
+            the one chosen before the install and again at the window's open.
         clean: Clean before building.
         activity: The ``--activity`` asked for, or None for the launcher's.
         observe: The window after the launch, in seconds.
@@ -225,6 +231,9 @@ def run_app(
         except ValueError as error:
             record.launch_problem = str(error)
             return record
+    changed = _not_the_device_chosen(ops, serial, boot, "the install")
+    if changed is not None:
+        return _stopped(record, INSTALL, changed)
     try:
         record.install = ops.install(
             serial, str(located.apk.apk), replace=True, allow_test_only=True
@@ -245,7 +254,7 @@ def run_app(
         return _stopped(record, LAUNCH, error)
     observer = ops.observer(serial, package, record.target.uid)
     try:
-        observer.open()
+        observer.open(boot)
     except dump_read.DeviceGoneError as error:
         return _stopped(record, OBSERVE, error.error)
     except dump_read.ReadRefusedError as error:
@@ -253,6 +262,9 @@ def run_app(
             return _stopped(record, OBSERVE, cause)
         record.window_refused = error
         return record
+    changed = _not_the_device_chosen(ops, serial, boot, "the launch")
+    if changed is not None:
+        return _stopped(record, LAUNCH, changed)
     record.launch_sent = True
     try:
         record.launch = ops.launch(
@@ -275,6 +287,50 @@ def adb_cause(refusal: BaseException | None) -> adb_exec.AdbError | None:
     """The adb error a read refusal was raised from, or None: dump_read chains it as the cause."""
     cause = refusal.__cause__ if refusal is not None else None
     return cause if isinstance(cause, adb_exec.AdbError) else None
+
+
+def chosen_boot(serial: str) -> str:
+    """The boot id of the device just chosen, read before Gradle starts.
+
+    Raises:
+        adb_exec.DeviceError: The device went (exit 3).
+        dump_read.ReadRefusedError: adb failed, or the answer is no boot id.
+    """
+    try:
+        boot = dump_read.boot_id(serial)
+    except dump_read.DeviceGoneError as error:
+        raise error.error from error
+    # The boot every later check compares with must be the chosen device's.
+    confirm_transport(serial)
+    return boot
+
+
+def _replaced(serial: str, before: str) -> adb_exec.DeviceNotFoundError:
+    return adb_exec.DeviceNotFoundError(
+        f"The device chosen before the build is no longer on {serial}: {serial} is in another "
+        f"boot now (the device rebooted, or another emulator took its serial during the "
+        f"build), so {before} was not sent.",
+        remedy=f"Check which device is {serial} now (`adb devices -l`), then run again.",
+    )
+
+
+def _not_the_device_chosen(
+    ops: Device, serial: str, boot: str, before: str
+) -> adb_exec.AdbError | None:
+    """Why ``serial`` may not be the device chosen before the build, or None when it is."""
+    try:
+        now = ops.boot_id(serial)
+    except dump_read.DeviceGoneError as error:
+        return error.error
+    except dump_read.ReadRefusedError as error:
+        if (cause := adb_cause(error)) is not None:
+            return cause
+        return adb_exec.AdbError(
+            f"{error} So whether {serial} is still the device chosen before the build is not "
+            f"known, and {before} was not sent.",
+            remedy=error.remedy,
+        )
+    return None if now == boot else _replaced(serial, before)
 
 
 def _stopped(record: RunRecord, stage: str, error: adb_exec.AdbError) -> RunRecord:
@@ -432,8 +488,11 @@ def _launch(record: RunRecord) -> dict:
             {
                 "user": launch.user,
                 "stopped": launch.stopped,
-                # Not known when `am start` never answered: the app may have started.
-                "accepted": None if timed_out else launch.accepted,
+                # Android's answer, not adb's exit: null when it is not known (`am
+                # start` never answered, or ended as adb ends a shell whose device
+                # went away; the app may have started), true for a `Status: ok` from
+                # a call that then failed.
+                "accepted": launch.android_accepted,
                 "status": launch.status,
                 "reported": launch.reported,
                 "error": launch.error,

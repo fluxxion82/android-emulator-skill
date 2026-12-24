@@ -2244,6 +2244,36 @@ def _cat_then_get_cached(tmp_path, monkeypatch, capsys, payload: bytes, flags: l
     return cache_id, got
 
 
+def test_get_cached_prints_the_cached_text_exactly_under_a_c_locale(tmp_path, monkeypatch, capsys):
+    """The recorded 70,161-byte read, cached whole by --cat, then --get-cached run as a
+    process under the C locale with Python's UTF-8 mode and locale coercion off: the bytes
+    printed are the bytes read."""
+    entry = _manifest_entry("run_as_cat_utf8_cap")
+    payload = API33.data(entry["file"])
+    assert any(byte > 0x7F for byte in payload)
+    monkeypatch.setattr(container, "CAT_MAX_BYTES", 2 * len(payload))
+    cache_id, _ = _cat_then_get_cached(tmp_path, monkeypatch, capsys, payload, [])
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(tmp_path / "home"),
+        "LC_ALL": "C",
+        "LANG": "C",
+        "PYTHONUTF8": "0",
+        "PYTHONCOERCECLOCALE": "0",
+    }
+
+    got = subprocess.run(
+        [sys.executable, str(Path(container.__file__).resolve()), "--get-cached", cache_id],
+        env=env,
+        capture_output=True,
+        timeout=60,
+        check=False,
+    )
+
+    assert got.returncode == 0, got.stderr.decode("utf-8", errors="replace")
+    assert got.stdout == payload
+
+
 @pytest.mark.parametrize("json_mode", [True, False], ids=["json", "text"])
 @pytest.mark.parametrize("capped", [False, True], ids=["whole", "capped"])
 def test_a_cat_above_the_cache_threshold_reads_back_whole_through_get_cached(

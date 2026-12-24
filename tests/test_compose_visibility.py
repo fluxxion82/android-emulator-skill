@@ -39,6 +39,12 @@ RECORDED = Path(__file__).resolve().parent / "fixtures" / "recorded" / "emulator
 INTERACTIVE_ATTRS = ("clickable", "checkable", "scrollable", "long-clickable")
 
 
+@pytest.fixture(autouse=True)
+def _no_screen_name_from_a_device(monkeypatch):
+    """``analyze_tree`` names the screen from the device's focus; these trees are recorded."""
+    monkeypatch.setattr("screen_mapper.get_current_activity", lambda *_args, **_kwargs: None)
+
+
 def _root(name: str) -> ET.Element:
     return ET.parse(RECORDED / f"{name}.xml").getroot()
 

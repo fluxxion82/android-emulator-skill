@@ -8,6 +8,106 @@ Earlier releases are described in the release notes on GitHub. What the
 skill does not do yet is kept with the skill, in
 `android-emulator-skill/skills/android-emulator-skill/references/known-gaps.md`.
 
+## v0.11.0
+
+**v0.11.0 — did the app survive?** Two questions an agent could not answer
+with one command: after a change, does the app start; and when Android kills
+its process in the background, what does the user see on coming back. Each
+answer is bounded, and says what it does not cover.
+
+- **`build_and_test.py --run` (#87, #89–#93).** Builds the debug variant (or
+  `--variant`), installs it, launches it and reads the crash buffer for one
+  bounded window (`--observe`, default 30 s, 3 to 600). The stages are
+  `build`, `artifact`, `install`, `launch` and `observe`; once the build
+  starts, an answer that is not clean names the stage that decided it. A clean run prints `Run: OK on
+  <serial>: no Java (AndroidRuntime) crash of <app>'s default-named process
+  observed from just before the launch to Ns after it; ANRs and native
+  crashes were not assessed`. A verified crash, once saved, names the
+  `--get-errors` command that shows it; a window that could not be read through to its end
+  is "unknown" unless a crash was already verified in it, and never clean.
+  The device is chosen before Gradle runs: `--serial` exactly as `adb
+  devices` prints it, or the one ready emulator; a phone is used only by its
+  serial, and every call on it goes by the transport adb listed it on then
+  (`adb -t N`), so an emulator that reboots, or another device that takes
+  its serial, answers none of the run's calls after (exit 3), though the
+  call it goes away under can be said as that call's failure (exit 1; a
+  launch then says whether Android accepted it is not known, or that it
+  did when its `Status: ok` came back first); a network device adb
+  reconnects by itself, and a restarted adb server, are left to the boot
+  checks. Several devices under the serial named are refused. Its boot id is
+  read then, confirmed as the chosen device's by listing it again,
+  and again before the install, at the window's open and right before the
+  launch. The
+  APK and its `applicationId` are read from the build's own
+  log and AGP's pointer, and several candidates are refused, never guessed
+  among (#89): two modules packaging the variant, one packaging it beside
+  another's flavors of it, or a packaging header in a shape it does not read. `--activity` launches another activity of the app.
+- **`lifecycle.py --process-death PACKAGE` (#88, #94).** Sends the app in
+  front home, waits for its activity to stop, kills its process with
+  `am kill --user U`, sends the task's own base intent again and compares the
+  screen before and after, control by control: text, `checked` and
+  `selected`, matched by resource id or by structure, with uncertain matches
+  said. A screen counts only when the focus (record, task, user and window)
+  reads the same before and after its dump, so an app that hands the activity that came back on to another
+  (a login screen, say) is reported as a different activity. It reports the
+  pids, the activity that came back and the controls that changed (the
+  first six in text, up to 400 of each list in JSON); it never says the
+  state was kept or lost. It refuses before HOME unless the focused
+  activity, its window, its record, its process and its task's intent are
+  the app's own; an intent it cannot send again is refused by its fields'
+  names (Android's own; any other part is said as naming no field), never
+  their values, and only an intent it would send is shown. A password field's text is withheld, with that
+  of every control sharing its class or its id. Its calls go by the device's
+  transport as `--run`'s do, and its boot id is read again right before
+  HOME, the kill and the return, so a device that rebooted or was replaced
+  on its serial is exit 3, sent nothing more, with `--run`'s limits: one
+  that goes away under a command can be said as that command's failure
+  (exit 1).
+- **Recorded first (#87, #88, #91, #92).** The parsers both commands read
+  through were written against output recorded on API 33 and API 35
+  emulators: installs, launches, crash windows (a crash loop, an earlier
+  crash, another app's crash, a trace split across records), `am kill` in
+  three states, the stop signal and two return routes. What the recordings
+  settled: `am kill` prints nothing and exits 0 whether or not it killed;
+  after HOME the focus is the launcher's while the activity's record still
+  says PAUSED; an activity that throws in `onCreate` can still report
+  `Status: ok`.
+- **No unit test reaches a device.** Each test not marked `emulator` finds
+  a tripwire `adb` first on PATH that refuses and fails the test; 25 tests
+  had been reading whatever device was attached. A test that uses a device
+  fixture without the marker is refused at collection, and so is a run with
+  adb, fastboot or emulator in `/usr/bin` or `/bin`, the whole PATH some
+  tests hand a script.
+- **Device text is read and written as UTF-8.** adb's output was decoded in
+  the host's locale: under `LC_ALL=C` with Python's UTF-8 mode off, a field
+  that went from `猫` to `犬` read as replacement characters both times, and
+  `lifecycle.py` reported nothing changed. Every adb call that decodes text
+  reads UTF-8 whatever the locale (a guard in `tests/test_shape_guards.py`
+  holds the scripts to it), a character cut where a device went away is
+  replaced rather than raised, and the interpreter's own stdout and stderr,
+  where they are not UTF-8, are switched to UTF-8 with their error handler
+  kept, as Python's UTF-8 mode would have opened them, so
+  `container.py --get-cached` prints the cached text exactly.
+- **A stream closed before the script started.** With stderr closed
+  (`2>&-`), a refusal was written to stdout instead and the run exited 1, a
+  defect's traceback went to stdout ahead of its `--json` answer, and a usage
+  error's usage line went to stdout. A standard stream closed before the
+  script started is the null device for the run.
+- **`--project .` builds (#90).** `build_and_test.py` ran the wrapper by the
+  path as given with the project as its working directory, so `--project .`
+  failed before Gradle started. The `--get-log` commands it prints are rooted.
+- **Shared device operations (#91).** `common/app_ops.py` installs and
+  launches for `--run` and for `app_launcher.py`. One emulator rule,
+  `device_utils.is_emulator` (the serial is `emulator-<port>` and, where the
+  `adb devices -l` row is at hand, it names no `usb:` transport), replaces
+  the `emulator-` prefix checks in `device_list`, `location`, the recorders
+  and the live-test fixtures.
+  `app_launcher`'s launch message no longer says "displayed".
+- **SKILL.md (#86).** Its platform limitations became a summary and the
+  clipboard detail moved to `references/known-gaps.md`, buying back the bytes
+  the two new entries spend; it stays under the 32,768 bytes a test holds it
+  to. 34 scripts, 20 shared modules.
+
 ## v0.10.0
 
 **v0.10.0 — the front door.** Two agents install the skill with a check behind

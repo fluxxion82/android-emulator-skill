@@ -75,7 +75,7 @@ _INTENT_COMPONENT = re.compile(rf"(?:{_PACKAGE_NAME.pattern})/(?:{_CLASS_NAME.pa
 _INTENT_CATEGORIES = re.compile(r"\[[\w.]+(?:,[\w.]+)*\]")
 _FOCUS_LINE = re.compile(r"^\s*(mCurrentFocus|mFocusedApp)=(.*?)\s*$", re.MULTILINE)
 _FOCUSED_APP = re.compile(rf"ActivityRecord\{{([0-9a-f]+) u(\d+) ({_COMPONENT})\}}? t(\d+)\}}")
-_FOCUSED_WINDOW = re.compile(r"Window\{[0-9a-f]+ u(\d+) ([^}]*)\}")
+_FOCUSED_WINDOW = re.compile(r"Window\{([0-9a-f]+) u(\d+) ([^}]*)\}")
 _WINDOW_COMPONENT = re.compile(_COMPONENT)
 
 _HIST = re.compile(
@@ -149,6 +149,9 @@ class Focus:
         task: The id of the task the record is in.
         window: The focused window's title, or None for ``mCurrentFocus=null``.
         window_user: The user the focused window is shown for, or None.
+        window_id: The focused window's own id (``Window{<id> ...}``), or None:
+            a window made again for the same activity has the same title and
+            another id.
     """
 
     call: AdbCall
@@ -160,6 +163,7 @@ class Focus:
     task: int | None = None
     window: str | None = None
     window_user: int | None = None
+    window_id: str | None = None
 
     @property
     def package(self) -> str | None:
@@ -200,7 +204,11 @@ def parse_focus(call: AdbCall) -> Focus:
     """Read the two focus lines; anything but exactly one of each is UNKNOWN."""
     failed = _failed(call)
     if failed is not None:
-        reason = "no focus lines (grep matched nothing)" if call.returncode == 1 else failed
+        # grep ends 1 saying nothing when no line matches; anything said is adb's.
+        silent = not call.stdout.strip() and not call.stderr.strip()
+        reason = (
+            "no focus lines (grep matched nothing)" if call.returncode == 1 and silent else failed
+        )
         return Focus(call, Answer.UNKNOWN, reason)
     lines: dict[str, list[str]] = {"mFocusedApp": [], "mCurrentFocus": []}
     for match in _FOCUS_LINE.finditer(call.stdout):
@@ -212,14 +220,16 @@ def parse_focus(call: AdbCall) -> Focus:
             return Focus(call, Answer.UNKNOWN, f"{len(found)} {name} lines, not one")
     (window_line,) = lines["mCurrentFocus"]
     (app_line,) = lines["mFocusedApp"]
-    window, window_user = None, None
+    window, window_user, window_id = None, None, None
     if window_line != "null":
         shown = _FOCUSED_WINDOW.fullmatch(window_line)
         if shown is None:
             return Focus(call, Answer.UNKNOWN, f"mCurrentFocus={window_line!r} is not a window")
-        window, window_user = shown.group(2), int(shown.group(1))
+        window_id, window_user, window = shown.group(1), int(shown.group(2)), shown.group(3)
     if app_line == "null":
-        return Focus(call, Answer.ABSENT, window=window, window_user=window_user)
+        return Focus(
+            call, Answer.ABSENT, window=window, window_user=window_user, window_id=window_id
+        )
     app = _FOCUSED_APP.fullmatch(app_line)
     if app is None:
         return Focus(call, Answer.UNKNOWN, f"mFocusedApp={app_line!r} is not an activity record")
@@ -232,6 +242,7 @@ def parse_focus(call: AdbCall) -> Focus:
         task=int(app.group(4)),
         window=window,
         window_user=window_user,
+        window_id=window_id,
     )
 
 
@@ -394,9 +405,11 @@ class TaskIntent:
         action: Its ``act=``.
         categories: Its ``cat=[...]``, in order.
         component: Its ``cmp=`` when that is ``<package>/<class>``.
-        unsupported: Every field of the line other than ``act``, ``cat``,
-            ``flg`` and ``cmp``, as printed.
-        malformed: A ``cmp=`` or ``cat=`` in a shape these do not read, as printed.
+        unsupported: The name of every field of the line other than ``act``,
+            ``cat``, ``flg`` and ``cmp`` (``dat``, ``(has extras)``), never its
+            value: a deep link's data can carry a token.
+        malformed: The name of a ``cmp=`` or ``cat=`` in a shape these do not
+            read (``cmp``, ``cat``), never its value.
     """
 
     call: AdbCall
@@ -422,9 +435,12 @@ class TaskIntent:
         if self.answer is not Answer.PRESENT:
             return self.reason or "no intent was read"
         if self.malformed:
-            return f"it holds {', '.join(self.malformed)}, in a shape this does not read"
+            verb = "is" if len(self.malformed) == 1 else "are"
+            return f"its {' and '.join(self.malformed)} {verb} in a shape this does not read"
+        if self.action is None:
+            return "it names no action"
         if self.action != MAIN_ACTION:
-            return f"its action is {self.action or 'not given'}, not {MAIN_ACTION}"
+            return f"its action is not {MAIN_ACTION}"
         if self.component is None:
             return "it names no component"
         if self.unsupported:
@@ -437,12 +453,35 @@ class TaskIntent:
         return self.why_not_resendable is None
 
 
+_UNNAMED_PART = "a part that names no field"
+
+# The fields Android's Intent.toShortString prints, and its two annotations:
+# a part is named only as one of these. A value can hold a space, and what
+# follows it can look like `word=` (a padded token, say), so a name read from
+# the text itself could be part of a value.
+_INTENT_FIELD_NAMES = frozenset(
+    {"act", "cat", "dat", "typ", "id", "flg", "xflg", "pkg", "cmp", "bnds", "sel", "clip"}
+)
+_INTENT_ANNOTATIONS = frozenset({"(has clip)", "(has extras)"})
+
+
+def _field_name(part: str) -> str:
+    """What one unread part of an intent line is called, with none of its value."""
+    name, equals, _value = part.partition("=")
+    if equals and name in _INTENT_FIELD_NAMES:
+        return name
+    if part in _INTENT_ANNOTATIONS:
+        return part
+    return _UNNAMED_PART
+
+
 def _intent_fields(text: str) -> tuple[dict[str, str], list[str]]:
-    """The intent line's ``act``, ``cat``, ``flg`` and ``cmp``, and every other field as printed.
+    """The intent line's ``act``, ``cat``, ``flg`` and ``cmp``, and every other field's name.
 
     A field counts only where a word starts, so a ``cmp=`` inside another
     field's value is that field's; a known field printed twice is unsupported
-    the second time.
+    the second time. The others are named (:func:`_field_name`), each once,
+    and never quoted.
     """
     fields: dict[str, str] = {}
 
@@ -453,7 +492,8 @@ def _intent_fields(text: str) -> tuple[dict[str, str], list[str]]:
         return " "
 
     rest = _INTENT_FIELD.sub(take, text)
-    return fields, re.findall(r"\([^)]*\)|\S+", rest)
+    names = [_field_name(part) for part in re.findall(r"\([^)]*\)|\S+", rest)]
+    return fields, list(dict.fromkeys(names))
 
 
 def parse_task_intent(call: AdbCall, task: int | None) -> TaskIntent:
@@ -484,11 +524,11 @@ def parse_task_intent(call: AdbCall, task: int | None) -> TaskIntent:
     malformed = []
     component = fields.get("cmp")
     if component is not None and not _INTENT_COMPONENT.fullmatch(component):
-        malformed.append(f"cmp={component}")
+        malformed.append("cmp")
         component = None
     categories = fields.get("cat")
     if categories is not None and not _INTENT_CATEGORIES.fullmatch(categories):
-        malformed.append(f"cat={categories}")
+        malformed.append("cat")
         categories = None
     return TaskIntent(
         call,

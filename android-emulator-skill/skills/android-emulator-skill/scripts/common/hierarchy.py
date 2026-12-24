@@ -357,7 +357,9 @@ def capture_hierarchy(
     args: list[object] = ["uiautomator", "dump", "/dev/tty"]
 
     last_payload = ""
+    made = 0
     for attempt in range(attempts):
+        made = attempt + 1
         result = run_adb("exec-out", serial, *args, timeout=budget)
         last_payload = result.output
 
@@ -377,7 +379,7 @@ def capture_hierarchy(
         if attempt < attempts - 1:
             time.sleep(RETRY_DELAY_SECONDS)
 
-    raise _not_a_screen(last_payload, attempts)
+    raise _not_a_screen(last_payload, made)
 
 
 def _not_a_screen(payload: str, attempts: int) -> HierarchyError:
@@ -414,6 +416,14 @@ def _not_a_screen(payload: str, attempts: int) -> HierarchyError:
             f"automation session is already registered on the device. A dump that is still "
             f"running holds it, so does one that was cut off a moment ago, and so does an "
             f"instrumented UI test; retry when that has finished."
+        )
+    if "<hierarchy" in payload or "<node" in payload:
+        # A document that started holds what the screen holds, a password
+        # field's text among it: how much arrived is said, none of it quoted.
+        return HierarchyError(
+            f"uiautomator's document ended before </hierarchy> after {tried} "
+            f"({len(payload)} characters arrived): the dump was cut off. Retry; its "
+            f"content is not shown."
         )
     return HierarchyError(f"No UI hierarchy in uiautomator output: {payload.strip()[:200]!r}")
 

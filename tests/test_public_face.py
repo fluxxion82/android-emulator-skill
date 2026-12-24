@@ -438,6 +438,8 @@ README_OTHER_CODE = (
     'python3 "$SKILL_DIR/scripts/app_launcher.py" --launch com.example.app',
     'python3 "$SKILL_DIR/scripts/screen_mapper.py"',
     'python3 "$SKILL_DIR/scripts/navigator.py" --find-text "Login" --tap --expect "Welcome"',
+    'python3 "$SKILL_DIR/scripts/build_and_test.py" --project . --run',
+    'python3 "$SKILL_DIR/scripts/lifecycle.py" --process-death com.example.app',
 )
 
 

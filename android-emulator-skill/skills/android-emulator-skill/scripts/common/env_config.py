@@ -11,6 +11,18 @@ import os
 import sys
 
 
+def _warn(text: str) -> None:
+    """``text`` on stderr, where there is one.
+
+    These are read as modules are imported, before ``cli.run``. With stderr
+    closed before Python started (``2>&-``) it is None, and
+    ``print(file=None)`` wrote the warning to stdout, ahead of a ``--json``
+    answer.
+    """
+    if sys.stderr is not None:
+        print(text, file=sys.stderr)
+
+
 def env_int(name: str, default: int, min_value: int = 1) -> int:
     """Read ``name`` as an int, falling back to ``default`` on miss or parse error.
 
@@ -26,13 +38,10 @@ def env_int(name: str, default: int, min_value: int = 1) -> int:
     try:
         value = int(raw)
     except ValueError:
-        print(f"warning: {name}={raw!r} is not an int; using default {default}", file=sys.stderr)
+        _warn(f"warning: {name}={raw!r} is not an int; using default {default}")
         return default
     if value < min_value:
-        print(
-            f"warning: {name}={value} is below the minimum {min_value}; using {min_value}",
-            file=sys.stderr,
-        )
+        _warn(f"warning: {name}={value} is below the minimum {min_value}; using {min_value}")
         return min_value
     return value
 
@@ -45,6 +54,6 @@ def env_float(name: str, default: float, min_value: float = 0.0) -> float:
     try:
         value = float(raw)
     except ValueError:
-        print(f"warning: {name}={raw!r} is not a float; using default {default}", file=sys.stderr)
+        _warn(f"warning: {name}={raw!r} is not a float; using default {default}")
         return default
     return max(value, min_value)

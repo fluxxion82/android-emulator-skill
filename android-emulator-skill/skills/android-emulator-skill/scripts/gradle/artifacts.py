@@ -148,8 +148,14 @@ REASONS = (
 )
 
 # A task's header under --console=plain: "> Task :app:packageDebug", with one
-# word after it unless the task executed ("> Task :app:packageDebug UP-TO-DATE").
-_TASK_LINE = re.compile(r"> Task (?P<path>(?::[^:\s]+)+)(?: (?P<outcome>\S+))?")
+# of Gradle's outcomes after it unless the task executed ("> Task
+# :app:packageDebug UP-TO-DATE"). Recorded logs print these four and no
+# other; FROM-CACHE is the build cache's. A `> Task ` line of any other shape
+# is no header this reads (:func:`unread_headers`).
+_OUTCOMES = ("UP-TO-DATE", "NO-SOURCE", "SKIPPED", "FROM-CACHE", "FAILED")
+_TASK_LINE = re.compile(
+    rf"> Task (?P<path>(?::[^:\s]+)+)(?: (?P<outcome>{'|'.join(map(re.escape, _OUTCOMES))}))?"
+)
 
 # An applicationId as Android defines one: two or more dot-separated segments,
 # each starting with a letter, of letters, digits and underscores. It goes on
@@ -211,6 +217,58 @@ def _headers(log: str) -> list[tuple[int, TaskLine]]:
             module, _, name = match.group("path").rpartition(":")
             headers.append((number, TaskLine(module, name, match.group("outcome") or "")))
     return headers
+
+
+def _flavored(tasks: Sequence[TaskLine], wanted: str) -> list[TaskLine]:
+    """The packaging tasks of a flavor's variant of ``wanted``'s build type, ``wanted`` aside.
+
+    ``wanted`` is ``package<variant>`` casefolded: ``packageFreeDebug`` is one
+    of ``packagedebug``'s.
+    """
+    suffix = wanted.removeprefix("package")
+    return [
+        task
+        for task in tasks
+        if task.name.startswith("package")
+        and task.name.casefold().endswith(suffix)
+        and task.name.casefold() != wanted
+    ]
+
+
+def unread_headers(log: str) -> list[str]:
+    """Each line that starts as a ``> Task`` header and is not one this reads, as printed."""
+    return [
+        line.rstrip()
+        for line in log.split("\n")
+        if line.startswith("> Task ") and _TASK_LINE.fullmatch(line.rstrip()) is None
+    ]
+
+
+# In a header this does not read, a task word: ``:package...`` up to a blank
+# or the end of the line, in any letters a flavor's name can have.
+_UNREAD_TASK = re.compile(r":(?P<name>package[^\s:]*)(?=\s|$)")
+
+
+def unread_packaging(log: str, wanted: str, module: str | None) -> list[str]:
+    """The unread headers (:func:`unread_headers`) that may package an application.
+
+    A header counts when a ``:package...`` word in it is ``wanted`` or a
+    flavor's variant of it, by :func:`_flavored`'s rule, so
+    ``packageDebugResources`` is none. With ``module`` named, only a header
+    whose text before that word is the module counts: another module's is no
+    candidate for it.
+    """
+    suffix = wanted.removeprefix("package")
+    found = []
+    for header in unread_headers(log):
+        body = header.removeprefix("> Task ")
+        if any(
+            match.group("name").casefold().endswith(suffix)
+            and module in (None, body[: match.start()])
+            for match in _UNREAD_TASK.finditer(body)
+        ):
+            found.append(header)
+    return found
 
 
 def task_lines(log: str) -> list[TaskLine]:
@@ -491,6 +549,32 @@ class ApkRequest:
 
         paths = sorted({task.path for task in ours})
         modules = sorted({task.module for task in ours})
+        # A header naming a packaging task of the variant in a shape this does
+        # not read (a module name with a space, words after the outcome) may be
+        # another application: it is refused, not passed over.
+        unread = unread_packaging(log, wanted, self.module)
+        if unread:
+            self.refuse(
+                "several_candidates",
+                f"{len(unread)} `> Task` line(s) name a packaging task of variant "
+                f"{self.variant} in a shape this does not read ({'; '.join(unread)}), beside "
+                f"{', '.join(paths)}",
+                (
+                    "Name the application module with --module."
+                    if self.module is None
+                    else f"Check how the build prints {self.module}'s tasks: one `> Task` line "
+                    "is in a shape this does not read."
+                ),
+                searched=searched,
+                candidates=[*paths, *(h.removeprefix("> Task ") for h in unread)],
+            )
+        if self.module is None:
+            # A module packaging the build type by name beside another module's
+            # flavors of it is two applications; the exact name does not win.
+            beside = [t for t in _flavored(tasks, wanted) if t.module not in modules]
+            self._refuse_lossy(beside, searched)
+            paths = sorted({*paths, *(task.path for task in beside)})
+            modules = sorted({*modules, *(task.module for task in beside)})
         if len(modules) > 1:
             passes = " or ".join(f"--module {module}" for module in modules if module)
             self.refuse(
@@ -545,28 +629,10 @@ class ApkRequest:
         expected = f"package{_capitalized(self.variant)}"
         if self.module:
             expected = f"{self.module}:{expected}"
-        if named:
-            # Only with --module: the variant was packaged, in other modules.
-            self._refuse_lossy(named, searched)
-            elsewhere = sorted({task.path for task in named})
-            self.refuse(
-                "unverified_provenance",
-                f"the build's log names no packaging task {expected}; the variant was "
-                f"packaged by {', '.join(elsewhere)}",
-                "Pass --module the application module the build packaged.",
-                searched=searched,
-                candidates=elsewhere,
-            )
         # `assembleDebug` in a flavored project packages each flavor's variant
-        # and none called debug (recorded: assemble_flavored_debug).
-        suffix = wanted.removeprefix("package")
-        flavors = [
-            task
-            for task in tasks
-            if self.module in (None, task.module)
-            and task.name.startswith("package")
-            and task.name.casefold().endswith(suffix)
-        ]
+        # and none called debug (recorded: assemble_flavored_debug). Named, the
+        # module's own flavors are the answer before another module's task.
+        flavors = [task for task in _flavored(tasks, wanted) if self.module in (None, task.module)]
         self._refuse_lossy(flavors, searched)
         flavored = {task.path: _packaged_variant(task.name) for task in flavors}
         if flavored:
@@ -582,6 +648,19 @@ class ApkRequest:
                 f"Build one variant: pass {passes}.",
                 searched=searched,
                 candidates=listed,
+            )
+        if named:
+            # Only with --module, and after the module's own flavors: the variant
+            # was packaged, in other modules.
+            self._refuse_lossy(named, searched)
+            elsewhere = sorted({task.path for task in named})
+            self.refuse(
+                "unverified_provenance",
+                f"the build's log names no packaging task {expected}; the variant was "
+                f"packaged by {', '.join(elsewhere)}",
+                "Pass --module the application module the build packaged.",
+                searched=searched,
+                candidates=elsewhere,
             )
         self.refuse(
             "unverified_provenance",

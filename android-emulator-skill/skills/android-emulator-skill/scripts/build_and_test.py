@@ -42,8 +42,9 @@ Usage Examples:
 
 import argparse
 import json
+from typing import NoReturn
 
-from common import cli
+from common import adb_exec, cli, dump_read
 from common.adb_exec import DeviceNotFoundError
 from common.cache_utils import default_cache_dir
 from common.device_utils import resolve_one_device, resolve_run_device
@@ -279,7 +280,14 @@ def _save_run(record: app_run.RunRecord, answer: dict) -> tuple[str | None, str 
     build = record.builds[0]
     stdout, stderr = app_run.joined_log(record)
     try:
-        cache = BuildResultCache()
+        where = default_cache_dir()
+    except RuntimeError as error:
+        # No home to resolve `~` against (HOME unset, no account entry for the
+        # uid). The run is over: its answer stands without an id.
+        return None, f"the cache directory could not be resolved: {error}"
+    try:
+        # Resolved once: the cache is told where, rather than asking again.
+        cache = BuildResultCache(cache_dir=str(where))
         build_id = cache.save(
             success=answer["success"],
             stdout=stdout,
@@ -297,7 +305,7 @@ def _save_run(record: app_run.RunRecord, answer: dict) -> tuple[str | None, str 
         )
     except OSError as error:
         # Not the error's own text: it names the temp file, and so an id that was never saved.
-        return None, f"{error.strerror or type(error).__name__} under {default_cache_dir()}"
+        return None, f"{error.strerror or type(error).__name__} under {where}"
     return build_id, None
 
 
@@ -316,14 +324,36 @@ def _crash_line(crash: dict, more: int) -> str:
 
 
 def _launch_said(launch: dict) -> str:
-    """What `am start` said when it was not accepted; a timeout is said as one."""
+    """What `am start` said when it was not accepted; a timeout, or an end that says
+    nothing of Android's answer, is said as one."""
     if launch.get("error"):
         return launch["error"]
     if launch.get("timed_out"):
         return f"`am start` did not answer within {app_run.LAUNCH_TIMEOUT}s"
+    code = (launch.get("output") or {}).get("returncode")
+    if _not_known(launch):
+        return f"`am start` ended exit {code} with no Status or Error line"
+    if launch.get("accepted"):
+        return f"Android accepted the launch (Status: ok), but `am start` ended exit {code}"
     if launch.get("status"):
         return f"status {launch['status']}"
     return "`am start` printed no status"
+
+
+def _not_known(launch: dict) -> bool:
+    """A launch was sent and whether Android accepted it is not known (``accepted: null``)."""
+    return "accepted" in launch and launch["accepted"] is None
+
+
+def _launch_note(launch: dict) -> str:
+    """What a line says of the launch beside its headline: nothing when it went well."""
+    if _not_known(launch):
+        return f"; {_launch_said(launch)}, so whether Android accepted the launch is not known"
+    if launch.get("accepted") is False:
+        return f"; the launch itself was not accepted: {_launch_said(launch)}"
+    if launch.get("accepted") and (launch.get("output") or {}).get("returncode"):
+        return f"; {_launch_said(launch)}"
+    return ""
 
 
 def _run_lines(record: app_run.RunRecord, answer: dict, build_id: str | None, lost: str | None):
@@ -334,11 +364,7 @@ def _run_lines(record: app_run.RunRecord, answer: dict, build_id: str | None, lo
     crashes = observation.get("crashes") or []
     if crashes:
         line = f"Run: CRASHED at observe on {serial}: {_crash_line(crashes[0], len(crashes) - 1)}"
-        launch = answer["launch"]
-        if launch.get("timed_out"):
-            line += f"; {_launch_said(launch)}, so whether Android accepted the launch is not known"
-        elif launch.get("accepted") is False:
-            line += f"; the launch itself was not accepted: {_launch_said(launch)}"
+        line += _launch_note(answer["launch"])
         lines = [f"{line} {tag}"]
         if build_id:
             get_errors = cli.invocation("build_and_test.py", "--get-errors", build_id)
@@ -365,6 +391,8 @@ def _run_lines(record: app_run.RunRecord, answer: dict, build_id: str | None, lo
     if stage == app_run.LAUNCH:
         launch = answer["launch"]
         why = launch["problem"] or _launch_said(launch)
+        if not launch["problem"] and _not_known(launch):
+            why += ", so whether Android accepted the launch is not known"
         return [f"Run: FAILED at launch on {serial}: {why} {tag}"]
     reasons = "; ".join(reason["text"] for reason in observation.get("reasons") or [])
     covered = observation.get("covered_after_launch")
@@ -375,6 +403,31 @@ def _run_lines(record: app_run.RunRecord, answer: dict, build_id: str | None, lo
     else:
         span = "no read of the window after the launch"
     return [f"Run: UNKNOWN at observe on {serial}: {reasons or 'not decided'}; {span} {tag}"]
+
+
+def _gradle_timed_out(
+    seconds: int | None,
+    variable: str,
+    build_id: str | None,
+    *,
+    lost: str | None = None,
+    details: dict | None = None,
+) -> NoReturn:
+    """The refusal for a Gradle run that timed out: a build's, a test run's, ``--run``'s build.
+
+    ``--run`` caches the whole run, so its id can be None (``lost`` says why).
+    """
+    if build_id:
+        kept = f"the partial log is cached as {build_id}"
+        read = f"; read the partial log with `{_get_log(build_id)}`"
+    else:
+        kept = f"the partial log was not cached: {lost}"
+        read = ""
+    cli.fail(
+        f"Gradle timed out after {seconds}s; {kept}",
+        f"Raise {variable} or check the build for a stuck Gradle task{read}.",
+        details=details,
+    )
 
 
 def _run(args: argparse.Namespace) -> int:
@@ -388,9 +441,13 @@ def _run(args: argparse.Namespace) -> int:
             str(e),
             "Pass --project the Android project's root -- the directory that holds gradlew.",
         )
+    try:
+        boot = app_run.chosen_boot(serial)
+    except dump_read.ReadRefusedError as e:
+        cli.fail(str(e), e.remedy)
     seconds = app_run.OBSERVE_DEFAULT if args.observe is None else args.observe
     record = app_run.run_app(
-        runner, serial, clean=args.clean, activity=args.activity, observe=seconds
+        runner, serial, boot=boot, clean=args.clean, activity=args.activity, observe=seconds
     )
     answer = app_run.answer(record, error_cap=BUILD_JSON_CAP)
     build_id, lost = _save_run(record, answer)
@@ -422,11 +479,20 @@ def _run(args: argparse.Namespace) -> int:
         if crashes and build_id:
             get_errors = cli.invocation("build_and_test.py", "--get-errors", build_id)
             remedy = f"The crash is cached: `{get_errors}`. {remedy}"
+        noted = _launch_note(answer["launch"])
         raise cli.Failure(
-            f"{said} (stage {where}, {build}): {error}{kept}",
+            f"{said} (stage {where}, {build}): {error}{noted}{kept}",
             remedy,
             details,
             exit_status=cli.exit_code_for(error),
+        )
+    if stage == app_run.BUILD and record.builds and record.builds[0].timed_out:
+        _gradle_timed_out(
+            record.builds[0].timeout_seconds,
+            "ANDROID_EMU_BUILD_TIMEOUT",
+            build_id,
+            lost=lost,
+            details=details,
         )
     if record.refusal is not None:
         refused = record.refusal.failure(build_id)
@@ -601,7 +667,8 @@ Examples:
         parser.error("--serial selects the device for --instrumented or --run; pass one of them")
 
     if args.run:
-        return _run(args)
+        with adb_exec.transport_scope():
+            return _run(args)
 
     cache = BuildResultCache()
 
@@ -648,12 +715,7 @@ Examples:
             timeout_variable = "ANDROID_EMU_TEST_TIMEOUT"
         else:
             timeout_variable = "ANDROID_EMU_BUILD_TIMEOUT"
-        cli.fail(
-            f"Gradle timed out after {result.timeout_seconds}s; the partial log is cached as "
-            f"{build_id}",
-            f"Raise {timeout_variable} or check the build for a stuck Gradle task; "
-            f"read the partial log with `{_get_log(build_id)}`.",
-        )
+        _gradle_timed_out(result.timeout_seconds, timeout_variable, build_id)
 
     if result.rerun_unsupported:
         # --rerun (Gradle 7.6+) is what makes "this run's results" true; an

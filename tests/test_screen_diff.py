@@ -302,6 +302,60 @@ def test_a_password_field_whose_class_changed_withholds_the_control_its_id_names
     assert field.before.withheld and field.after.withheld
 
 
+@pytest.mark.parametrize("side", ["before", "after"])
+def test_a_password_field_with_a_framework_id_withholds_the_control_that_id_names(side):
+    """``android:id/...`` is not matched by, but it still names the password's other half.
+
+    A preference dialog's field is ``android:id/edit``: with the class changed
+    on the other screen, the id is all that ties the two, and it is not the
+    app's own, so nothing pairs them and each is listed on its own.
+    """
+    screens = {
+        "before": _root("emulator-api35", BEFORE),
+        "after": _root("emulator-api35", RETURNS[0]),
+    }
+    other = "after" if side == "before" else "before"
+    for screen in screens.values():
+        _node(screen, SAVEABLE).set("resource-id", "android:id/edit")
+    nodes = {
+        name: [n for n in screen.iter("node") if n.get("resource-id") == "android:id/edit"]
+        for name, screen in screens.items()
+    }
+    assert all(len(found) == 1 for found in nodes.values())
+    nodes[side][0].set("password", "true")
+    nodes[other][0].set("class", "android.widget.TextView")
+    secret = {found[0].get("text") for found in nodes.values()} - {""}
+    assert secret
+
+    difference = _diff(screens["before"], screens["after"])
+    shown = str(difference.to_json())
+
+    for text in secret:
+        assert repr(text) not in shown, (text, shown)
+    listed = [c for c in _every_control(difference) if c.class_name == "android.widget.TextView"]
+    assert [c.withheld for c in listed if c.path == _path(screens[other], nodes[other][0])] == [
+        True
+    ]
+
+
+def _path(root: ET.Element, target: ET.Element) -> str:
+    """``target``'s chain of ``index`` attributes from under ``root``, as a control's path."""
+
+    def walk(node: ET.Element, path: tuple[str, ...]):
+        for child in node:
+            here = (*path, child.get("index", "?"))
+            if child is target:
+                return here
+            found = walk(child, here)
+            if found is not None:
+                return found
+        return None
+
+    found = walk(root, ())
+    assert found is not None
+    return "/".join(found)
+
+
 def test_a_duplicated_id_is_matched_in_order_counted_and_marked_uncertain():
     """The copy is told apart by its state, so a pairing in the wrong order shows."""
     before, after = _root("emulator-api35", BEFORE), _root("emulator-api35", RETURNS[0])

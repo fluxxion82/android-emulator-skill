@@ -30,7 +30,11 @@ comment above it.
 
 from __future__ import annotations
 
+import contextvars
 import subprocess
+import sys
+import threading
+from pathlib import Path
 
 import pytest
 from fake_toolchain import (
@@ -379,7 +383,7 @@ def test_adb_that_cannot_be_executed_is_an_adb_error(monkeypatch, error, situati
     assert "not executable" in message or "not on PATH" in message
 
 
-def test_the_not_found_match_is_prefix_agnostic(recorded_anywhere):
+def test_the_not_found_match_is_prefix_agnostic(monkeypatch, recorded_anywhere):
     """The two profiles disagree about the prefix, so neither ALONE may be anchored on.
 
     `adb -s <unknown> shell` prints `adb: device '...' not found` on
@@ -389,6 +393,8 @@ def test_the_not_found_match_is_prefix_agnostic(recorded_anywhere):
     anchored on `error:` -- documentation asserting a precision the code never
     had. It is anchored on both now, at the start of a line.
     """
+    # A remedy lists what `adb devices` shows; no device is asked here.
+    monkeypatch.setattr(adb_exec, "_attached_serials", lambda: [])
     for name in ("adb_shell_device_not_found", "adb_device_not_found"):
         text = recorded_anywhere(name)
         error = adb_exec._classify(text, "no-such-serial-xyz")
@@ -405,12 +411,13 @@ RECORDED_DEVICE_ERRORS = {
 }
 
 
-def test_every_recorded_device_error_still_classifies_in_every_profile(any_profile):
+def test_every_recorded_device_error_still_classifies_in_every_profile(monkeypatch, any_profile):
     """The anchoring below must not cost a real adb error its type, in either profile.
 
     Every one this profile recorded is checked; across the profiles that is
     four recordings, two prefixes (`adb:` and `error:`) and two error types.
     """
+    monkeypatch.setattr(adb_exec, "_attached_serials", lambda: [])
     checked = [name for name in RECORDED_DEVICE_ERRORS if any_profile.has(name)]
     assert checked, "this profile recorded no adb device error at all"
     for name in checked:
@@ -658,3 +665,179 @@ def test_anr_since_reports_a_logcat_device_error_as_unavailable(tmp_path, record
     assert_refusal(result, json_mode=True, naming=("not attached",), status=3)
     logcat_calls = [call for call in chain.calls("adb") if "logcat" in call]
     assert len(logcat_calls) == 1, chain.calls("adb")
+
+
+def _cut_inside_a_character(recorded) -> bytes:
+    """The recorded Settings dump, cut after the first byte of its first multibyte
+    character: `exec-out` ends 0 with what it had copied when its device goes away."""
+    data = recorded.data("uiautomator_settings_top.xml")
+    cut = data[: next(index for index, byte in enumerate(data) if byte > 0x7F) + 1]
+    with pytest.raises(UnicodeDecodeError):
+        cut.decode("utf-8")
+    return cut
+
+
+def _adb_answering(monkeypatch, tmp_path, payload: bytes) -> None:
+    chain = FakeToolchain(tmp_path / "toolchain")
+    chain.assert_isolated()
+    chain.install("adb", [Rule(("uiautomator", "dump"), stdout=payload)])
+    monkeypatch.setenv("PATH", chain.env()["PATH"])
+
+
+def test_output_cut_inside_a_character_is_read_with_the_character_replaced(
+    monkeypatch, tmp_path, recorded
+):
+    cut = _cut_inside_a_character(recorded)
+    _adb_answering(monkeypatch, tmp_path, cut)
+
+    result = adb_exec.run_adb("exec-out", "emulator-5554", "uiautomator", "dump", "/dev/tty")
+
+    assert result.stdout == cut[:-1].decode("utf-8") + "\ufffd"
+
+
+def test_output_is_read_as_utf8_whatever_the_host_locale(tmp_path, recorded):
+    """The recorded Settings dump, whole, read by run_adb in a Python whose locale is C,
+    with UTF-8 mode and locale coercion off: the text comes back as adb wrote it."""
+    data = recorded.data("uiautomator_settings_top.xml")
+    assert any(byte > 0x7F for byte in data) and b"\r" not in data
+    chain = FakeToolchain(tmp_path / "toolchain")
+    chain.assert_isolated()
+    chain.install("adb", [Rule(("uiautomator", "dump"), stdout=data)])
+    read = (
+        "import sys\n"
+        "from common import adb_exec\n"
+        "result = adb_exec.run_adb('exec-out', 'emulator-5554', 'uiautomator', 'dump', '/dev/tty')\n"
+        "sys.stdout.buffer.write(result.stdout.encode('utf-8'))\n"
+    )
+    env = {
+        **chain.env(),
+        "LC_ALL": "C",
+        "LANG": "C",
+        "PYTHONUTF8": "0",
+        "PYTHONCOERCECLOCALE": "0",
+        "PYTHONPATH": str(Path(adb_exec.__file__).resolve().parents[1]),
+    }
+
+    result = subprocess.run(
+        [sys.executable, "-c", read], env=env, capture_output=True, timeout=60, check=False
+    )
+
+    assert result.returncode == 0, result.stderr.decode("utf-8", errors="replace")
+    assert result.stdout == data
+
+
+# --- a run's calls go by its device's transport ---------------------------------
+
+
+def test_a_bound_serial_is_addressed_by_its_transport_and_no_other():
+    adb_exec.bind_transport("emulator-5560", "146")
+
+    assert adb_exec.build_command("shell", "emulator-5560", "true") == [
+        "adb",
+        "-t",
+        "146",
+        "shell",
+        "true",
+    ]
+    assert adb_exec.build_command("shell", "emulator-5562", "true")[1:3] == ["-s", "emulator-5562"]
+    assert adb_exec.build_command("devices", None, "-l") == ["adb", "devices", "-l"]
+
+
+def test_a_transport_no_device_holds_is_a_device_lost(any_profile):
+    """What a call bound to a rebooted, reconnected or replaced device's transport is told."""
+    names = ("adb_shell_transport_not_found", "adb_transport_not_found")
+    checked = [name for name in names if any_profile.has(name)]
+    if not checked:
+        pytest.skip("this profile recorded no transport refusal")
+    for name in checked:
+        error = adb_exec._classify(any_profile.text(name), "emulator-5560")
+        assert isinstance(error, adb_exec.DeviceNotFoundError), (name, error)
+        assert "emulator-5560" in str(error) and "rebooted" in str(error)
+
+
+# --- a shell whose device went away while it ran ----------------------------------
+
+
+def _recorded_exit(profile, name: str) -> int:
+    (entry,) = [e for e in profile.manifest["fixtures"] if e["name"] == name]
+    return entry["exit_status"]
+
+
+def test_a_shell_its_device_went_away_under_names_no_device_error(monkeypatch, any_profile):
+    """Recorded: an emulator rebooted under `adb -t <id> shell sleep 40` ends it 255 with
+    nothing said. No device error is named, so the call reads as the remote command's own
+    failure: the gap references/known-gaps.md states for a device lost mid-command."""
+    if not any_profile.has("adb_shell_lost_mid_command"):
+        pytest.skip("this profile did not record adb_shell_lost_mid_command")
+    status = _recorded_exit(any_profile, "adb_shell_lost_mid_command")
+    said = any_profile.text("adb_shell_lost_mid_command")
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **_kwargs):
+        calls.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, status, said, "")
+
+    monkeypatch.setattr(adb_exec.subprocess, "run", fake_run)
+
+    result = adb_exec.run_adb("shell", "emulator-5560", "sleep", "40", timeout=5)
+
+    assert result.returncode == 255 and not result.ok
+    assert len(calls) == 1
+
+
+# --- a run's bindings are its own thread's ------------------------------------------
+
+
+def test_a_worker_started_in_a_run_s_context_sees_none_of_its_bindings():
+    """A thread that runs in a copy of the run's context, as every thread does where
+    Python copies the starter's context into it (``-X thread_inherit_context=1``), sees
+    none of the run's bindings, during the run or after it."""
+    left = threading.Event()
+    seen: list[list[str]] = []
+
+    def worker() -> None:
+        seen.append(adb_exec.target_args("emulator-5554"))
+        left.wait(5)
+        seen.append(adb_exec.target_args("emulator-5554"))
+
+    with adb_exec.transport_scope():
+        adb_exec.bind_transport("emulator-5554", "1")
+        thread = threading.Thread(target=contextvars.copy_context().run, args=(worker,))
+        thread.start()
+    left.set()
+    thread.join(5)
+
+    assert seen == [["-s", "emulator-5554"]] * 2
+
+
+def test_a_run_s_bindings_are_its_own_thread_s():
+    """Runs on two threads bind at once and each sees only its own. A thread in no run (an
+    unrelated call while they run) sees neither, and neither outlives its run."""
+    both_bound, done = threading.Barrier(3), threading.Event()
+    seen: dict[str, tuple] = {}
+
+    def run(serial: str, transport: str) -> None:
+        with adb_exec.transport_scope():
+            adb_exec.bind_transport(serial, transport)
+            both_bound.wait(10)
+            done.wait(10)
+            seen[serial] = (
+                adb_exec.target_args("emulator-5560"),
+                adb_exec.target_args("emulator-5562"),
+            )
+
+    threads = [
+        threading.Thread(target=run, args=("emulator-5560", "11")),
+        threading.Thread(target=run, args=("emulator-5562", "22")),
+    ]
+    for thread in threads:
+        thread.start()
+    both_bound.wait(10)
+    unrelated = adb_exec.target_args("emulator-5560")
+    done.set()
+    for thread in threads:
+        thread.join(10)
+
+    assert unrelated == ["-s", "emulator-5560"]
+    assert seen["emulator-5560"] == (["-t", "11"], ["-s", "emulator-5562"])
+    assert seen["emulator-5562"] == (["-s", "emulator-5560"], ["-t", "22"])

@@ -32,7 +32,7 @@
 <section class="hero">
   <div class="container">
     <div class="hero-meta">
-      <span class="tag">v0.10.0 · Plugin</span>
+      <span class="tag">v0.11.0 · Plugin</span>
       <span class="tag tag-muted">macOS · Linux</span>
     </div>
     <h1>Build, test, and drive Android apps&nbsp;from a <em>coding agent</em>.</h1>
@@ -92,6 +92,16 @@
         <h3>Checked against real output</h3>
         <p>The test suite's parser tests read recorded output, from real emulators and from the host tools, and a ratchet fails a new test that hands a parser a long sample written by hand, in the forms it recognises. Every pull request to <code>main</code> also runs a lane of tests on a real emulator and installs the plugin with each supported agent's CLI. What the skill does not do yet is listed in <code>references/known-gaps.md</code>.</p>
       </article>
+      <article class="feature-card">
+        <span class="feature-num">E</span>
+        <h3>Did the app start?</h3>
+        <p><code>build_and_test.py --run</code> builds, installs and launches the app, then reads the crash buffer for a bounded window; once the build starts, an answer that is not clean names the stage that decided it. A clean answer says what it covers: no Java crash of the app's default-named process observed from just before the launch to N seconds after it. ANRs and native crashes are not assessed, and a window it could not read through is never clean.</p>
+      </article>
+      <article class="feature-card">
+        <span class="feature-num">F</span>
+        <h3>What survives process death?</h3>
+        <p><code>lifecycle.py --process-death</code> sends the app in front home, kills its process as Android would, brings it back by its task's own intent and reports the controls whose text, checked or selected state changed. It reports differences, not a verdict: what the accessibility dump does not hold is not compared, and a password field's text is withheld.</p>
+      </article>
     </div>
   </div>
 </section>
@@ -138,7 +148,7 @@
           <h3>Build &amp; Development</h3>
         </div>
         <ul>
-          <li><code>build_and_test.py</code><span>Gradle build, unit and instrumented tests with progressive disclosure; parses JUnit XML and Gradle/Kotlin/Java errors. <em>--project · --module/-p · --variant · --clean · --test · --instrumented · --suite · --serial · --get-errors · --get-warnings · --get-log · --list-builds</em></span></li>
+          <li><code>build_and_test.py</code><span>Gradle build, unit and instrumented tests with progressive disclosure; parses JUnit XML and Gradle/Kotlin/Java errors. <code>--run</code> installs and launches the build and watches for a crash. <em>--project · --module/-p · --variant · --clean · --test · --instrumented · --run · --activity · --observe · --suite · --serial · --get-errors · --get-warnings · --get-log · --list-builds</em></span></li>
           <li><code>log_monitor.py</code><span>Real-time logcat with package and severity filtering, dedup, and save-to-file. <em>--app · --serial · --severity · --follow · --duration · --last · --output · --clear</em></span></li>
           <li><code>crash_triage.py</code><span>Parse the crash buffer (<code>logcat -b crash</code>) into crashes grouped by fault, naming the frame most useful for triage and why. <em>--package · --clear · --fail-on-crash</em></span></li>
           <li><code>logs.py</code><span>One entry point for reading logs: <code>tail</code>, <code>crashes</code>, <code>anr</code>, routed to <code>log_monitor.py</code>, <code>crash_triage.py</code> and <code>anr_watcher.py</code>.</span></li>

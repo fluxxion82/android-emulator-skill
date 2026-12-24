@@ -10,10 +10,13 @@ the skill really produces, not against sentences written here.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import anr_watcher
@@ -694,6 +697,55 @@ cli.run(main, ["--json"])
     assert completed.returncode == 3, completed.stderr
 
 
+def _buffered_env() -> dict[str, str]:
+    """This process's environment without ``PYTHONUNBUFFERED``: a child that must hold its
+    output in stdout's buffer has to be told nothing that turns the buffer off."""
+    return {name: value for name, value in os.environ.items() if name != "PYTHONUNBUFFERED"}
+
+
+@pytest.mark.parametrize(
+    ("ending", "status"),
+    [
+        ("return 0", 120),
+        ("raise KeyboardInterrupt()", 120),
+        ('raise adb_exec.DeviceOfflineError("device offline")', 3),
+    ],
+    ids=["returned", "interrupted", "typed"],
+)
+def test_output_still_buffered_for_a_reader_that_went_is_the_known_gap(ending, status):
+    """references/known-gaps.md: output still in stdout's buffer when the script ends, for a
+    pipe whose reader has gone, fails the interpreter's own last flush and exits 120. A
+    refusal is flushed as it is written, and keeps its status."""
+    scripts = Path(cli.__file__).resolve().parents[1]
+    program = f"""
+import sys
+sys.path.insert(0, {str(scripts)!r})
+from common import adb_exec, cli
+
+def main(argv):
+    print("kept")
+    {ending}
+
+cli.run(main, [])
+"""
+    read_end, write_end = os.pipe()
+    os.close(read_end)
+    try:
+        completed = subprocess.run(
+            [sys.executable, "-c", program],
+            stdout=write_end,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=_buffered_env(),
+            timeout=10,
+            check=False,
+        )
+    finally:
+        os.close(write_end)
+
+    assert completed.returncode == status, completed.stderr
+
+
 @pytest.mark.parametrize(
     ("raised", "argv", "status"),
     [
@@ -852,3 +904,278 @@ def test_a_streaming_failure_ends_stdout_with_the_refusal_on_its_own_line(
     assert refusal["success"] is False
     assert set(refusal) == KEYS
     assert "Input/output error" in refusal["error"]
+
+
+def _under_a_c_locale(program: str) -> subprocess.CompletedProcess:
+    """``program`` in a Python whose locale is C, with UTF-8 mode and locale coercion off."""
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "LC_ALL": "C",
+        "LANG": "C",
+        "PYTHONUTF8": "0",
+        "PYTHONCOERCECLOCALE": "0",
+        "PYTHONPATH": str(Path(cli.__file__).resolve().parents[1]),
+    }
+    return subprocess.run(
+        [sys.executable, "-c", program], env=env, capture_output=True, timeout=60, check=False
+    )
+
+
+def _a_character_c_cannot_encode() -> str:
+    """The first character past ASCII in the recorded Settings dump."""
+    dump = RecordedFixtures(RECORDED_ROOT / "emulator-api35").data("uiautomator_settings_top.xml")
+    return next(char for char in dump.decode("utf-8") if ord(char) > 0x7F)
+
+
+def test_device_text_is_printed_as_utf8_under_a_c_locale_by_any_script():
+    """Every script's main runs under cli.run: what it prints of the device's text, under a
+    locale whose encoding cannot hold it, is written as UTF-8, as it was read."""
+    char = _a_character_c_cannot_encode()
+    program = (
+        "from common import cli\n"
+        f"def main(argv):\n    print('kept', chr({ord(char)}))\n    return 0\n"
+        "cli.run(main, [])\n"
+    )
+
+    result = _under_a_c_locale(program)
+
+    assert result.returncode == 0, result.stderr.decode("utf-8", errors="replace")
+    assert result.stdout == f"kept {char}\n".encode()
+
+
+def test_a_refusal_holding_device_text_is_written_as_utf8_under_a_c_locale():
+    """A refusal is written to stderr by cli.report: in UTF-8 too, not as an escape."""
+    char = _a_character_c_cannot_encode()
+    program = (
+        "from common import cli\n"
+        f"def main(argv):\n    raise cli.Failure('no ' + chr({ord(char)}), 'try again')\n"
+        "cli.run(main, [])\n"
+    )
+
+    result = _under_a_c_locale(program)
+
+    assert result.returncode == 1, result.stderr.decode("utf-8", errors="replace")
+    assert f"Error: no {char}\n".encode() in result.stderr, result.stderr
+
+
+def _exits(main) -> int:
+    with pytest.raises(SystemExit) as exited:
+        cli.run(main, [])
+    return exited.value.code
+
+
+def test_a_stream_the_caller_installed_is_left_as_it_is(monkeypatch):
+    """A stream installed in place of the interpreter's (a test's capture, in process) is
+    the caller's: not switched while the run uses it, or after."""
+    raw = io.BytesIO()
+    stream = io.TextIOWrapper(raw, encoding="ascii", errors="strict")
+    monkeypatch.setattr(sys, "stdout", stream)
+    seen = []
+
+    def main(argv):
+        seen.append((sys.stdout.encoding, sys.stdout.errors))
+        print("kept")
+        return 0
+
+    assert _exits(main) == 0
+    stream.flush()
+
+    assert seen == [("ascii", "strict")]
+    assert (stream.encoding, stream.errors) == ("ascii", "strict")
+    assert raw.getvalue() == b"kept\n"
+
+
+def test_the_interpreter_s_own_stream_writes_utf8_with_its_handler_for_good(monkeypatch):
+    """The interpreter's stdout as the C locale opens it (ASCII, ``surrogateescape``) is
+    switched to UTF-8 with its own handler -- an undecodable filename byte goes out as it
+    came in -- and stays so, as Python's UTF-8 mode would have opened it."""
+    char = _a_character_c_cannot_encode()
+    name = b"\xff".decode("utf-8", "surrogateescape")
+    raw = io.BytesIO()
+    stream = io.TextIOWrapper(raw, encoding="ascii", errors="surrogateescape")
+    monkeypatch.setattr(sys, "stdout", stream)
+    monkeypatch.setattr(sys, "__stdout__", stream)
+
+    def main(argv):
+        print(char, name)
+        return 0
+
+    assert _exits(main) == 0
+    stream.flush()
+
+    assert raw.getvalue() == char.encode() + b" \xff\n"
+    assert (stream.encoding, stream.errors) == ("utf-8", "surrogateescape")
+
+
+def test_a_utf8_stream_is_left_as_it_is(monkeypatch):
+    raw = io.BytesIO()
+    stream = io.TextIOWrapper(raw, encoding="utf-8", errors="strict")
+    monkeypatch.setattr(sys, "stdout", stream)
+    char = _a_character_c_cannot_encode()
+
+    def main(argv):
+        print(char)
+        return 0
+
+    assert _exits(main) == 0
+    stream.flush()
+
+    assert raw.getvalue() == char.encode() + b"\n"
+    assert (stream.encoding, stream.errors) == ("utf-8", "strict")
+
+
+def test_overlapping_runs_on_the_interpreter_s_stream_both_write_utf8(monkeypatch):
+    """Two runs in one process share the interpreter's ASCII stdout. The one still running
+    when the other ends keeps writing UTF-8: switching is for good, so neither undoes it."""
+    raw = io.BytesIO()
+    stream = io.TextIOWrapper(raw, encoding="ascii", errors="surrogateescape")
+    monkeypatch.setattr(sys, "stdout", stream)
+    monkeypatch.setattr(sys, "__stdout__", stream)
+    char = _a_character_c_cannot_encode()
+    first_in, second_in, first_out = threading.Event(), threading.Event(), threading.Event()
+    codes: dict[str, int] = {}
+
+    def first(argv):
+        first_in.set()
+        assert second_in.wait(10)
+        return 0
+
+    def second(argv):
+        second_in.set()
+        assert first_out.wait(10)
+        print(char)
+        return 0
+
+    def running(name, main):
+        try:
+            cli.run(main, [])
+        except SystemExit as exited:
+            codes[name] = exited.code
+        finally:
+            if name == "first":
+                first_out.set()
+
+    one = threading.Thread(target=running, args=("first", first))
+    two = threading.Thread(target=running, args=("second", second))
+    one.start()
+    assert first_in.wait(10)
+    two.start()
+    one.join(20)
+    two.join(20)
+    stream.flush()
+
+    assert codes == {"first": 0, "second": 0}
+    assert raw.getvalue() == char.encode() + b"\n"
+    assert (stream.encoding, stream.errors) == ("utf-8", "surrogateescape")
+
+
+def _child(program: str) -> str:
+    scripts = Path(cli.__file__).resolve().parents[1]
+    return f"import sys\nsys.path.insert(0, {str(scripts)!r})\n" + program
+
+
+_USAGE = (
+    "p = cli.parser(prog='x')\n    p.add_argument('--n', type=int)\n"
+    "    p.parse_args(argv)\n    return 0"
+)
+
+
+@pytest.mark.parametrize(
+    ("ending", "argv", "status", "out"),
+    [
+        ('print("usage: kept")\n    return 0', [], 0, b"usage: kept\n"),
+        ('raise adb_exec.DeviceOfflineError("device offline")', [], 3, b""),
+        (_USAGE, ["--n", "q"], 2, b""),
+        (_USAGE, [b"\xff".decode("utf-8", "surrogateescape")], 2, b""),
+        ('raise KeyError("serial")', ["--json"], 1, None),
+    ],
+    ids=["returned", "typed", "usage-text", "usage-undecodable", "defect-json"],
+)
+def test_a_script_whose_stderr_was_closed_before_it_started_keeps_its_status(
+    ending, argv, status, out
+):
+    """``2>&-``: Python starts with ``sys.stderr`` None, and what was meant for it -- a
+    refusal, a usage line, a defect's traceback -- is not written to stdout instead. Under
+    ``--json``, stdout is the one answer."""
+    program = _child(
+        "from common import adb_exec, cli\n"
+        f"def main(argv):\n    {ending}\n"
+        f"cli.run(main, {argv!r})\n"
+    )
+
+    completed = subprocess.run(
+        ["/bin/sh", "-c", 'exec "$0" -c "$1" 2>&-', sys.executable, program],
+        stdout=subprocess.PIPE,
+        timeout=20,
+        check=False,
+    )
+
+    assert completed.returncode == status, completed.stdout
+    if out is None:
+        assert json.loads(completed.stdout)["success"] is False, completed.stdout
+    else:
+        assert completed.stdout == out
+
+
+def test_an_import_time_warning_with_stderr_closed_is_not_written_to_stdout():
+    """A bad ``ANDROID_EMU_`` value is warned of while the script is imported, before
+    cli.run. With ``2>&-`` that warning went to stdout, ahead of the ``--json`` answer."""
+    script = Path(cli.__file__).resolve().parents[1] / "build_and_test.py"
+    env = {**_buffered_env(), "ANDROID_EMU_RUN_LAUNCH_TIMEOUT": "bad"}
+
+    completed = subprocess.run(
+        [
+            "/bin/sh",
+            "-c",
+            'exec "$0" "$1" --run --json --observe 1 2>&-',
+            sys.executable,
+            str(script),
+        ],
+        stdout=subprocess.PIPE,
+        env=env,
+        timeout=60,
+        check=False,
+    )
+
+    assert completed.returncode == 2, completed.stdout
+    assert json.loads(completed.stdout)["success"] is False, completed.stdout
+
+
+def test_a_write_that_failed_with_its_reader_still_there_is_not_a_success():
+    """A full non-blocking pipe whose reader is still open: the output cannot be written,
+    and that is not a reader that went. The run may not end 0 with the output dropped."""
+    program = _child(
+        "from common import cli\n"
+        "def main(argv):\n    print('kept')\n    return 0\n"
+        "cli.run(main, [])\n"
+    )
+    read_end, write_end = os.pipe()
+    os.set_blocking(write_end, False)
+    try:
+        with contextlib.suppress(BlockingIOError):
+            while True:
+                os.write(write_end, b"x" * 65536)
+        completed = subprocess.run(
+            [sys.executable, "-c", program],
+            stdout=write_end,
+            stderr=subprocess.PIPE,
+            env=_buffered_env(),
+            timeout=20,
+            check=False,
+        )
+    finally:
+        os.close(write_end)
+        os.close(read_end)
+
+    assert completed.returncode != 0, completed.stderr
+
+
+def test_a_stream_a_caller_set_to_none_is_no_reason_to_lose_the_status(monkeypatch):
+    """In process, a caller's ``sys.stderr = None`` is the caller's: the refusal has nowhere
+    to go, and the run still exits with its status."""
+    monkeypatch.setattr(sys, "stderr", None)
+
+    def main(argv):
+        raise adb_exec.DeviceOfflineError("device offline")
+
+    assert _exits(main) == 3

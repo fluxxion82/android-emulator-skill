@@ -1,6 +1,6 @@
 ---
 name: android-emulator-skill
-version: 0.10.0
+version: 0.11.0
 description: Use when a task needs an Android emulator or device driven from the shell, such as building an Android app with Gradle and reading its errors, launching it, seeing what is on screen, tapping and typing by label, reading logcat, crashes or ANRs, auditing accessibility, or creating, booting and resetting emulators. Scripts over adb, uiautomator and the Gradle wrapper that answer in a few lines instead of raw dumps.
 ---
 
@@ -71,7 +71,7 @@ python3 "$SKILL_DIR/scripts/screen_mapper.py"
 **Build, then diagnose.** `build_and_test.py` prints a summary line ending in a build id
 and, when the build failed, its first errors. Pass the id back for the rest (`--get-errors`,
 `--get-warnings`, `--get-log`); do not run the build again to read them. With `--run` it also
-installs and launches the app and watches for a Java crash; a crash's `Next:` line is that command.
+installs and launches the app and watches for a Java crash; a saved crash names that command.
 
 ```bash
 python3 "$SKILL_DIR/scripts/build_and_test.py" --project .
@@ -79,7 +79,7 @@ python3 "$SKILL_DIR/scripts/build_and_test.py" --project . --run
 python3 "$SKILL_DIR/scripts/build_and_test.py" --get-errors build-20251028-143052-1a2b3c4d
 ```
 
-## Scripts (v0.10.0)
+## Scripts (v0.11.0)
 
 Each entry: what the script is for, one command to start from, its flags, and a link to
 its detail (modes, output, failures). Read the detail file before a mode you have not used.
@@ -135,6 +135,7 @@ Shared by the scripts and not run directly: `activity_state`, `adb_exec`, `anr_p
 7. **build_and_test.py** - Build with the project's Gradle wrapper, run unit or instrumented tests, and read a build's errors back by its id.
     - Run: `python3 "$SKILL_DIR/scripts/build_and_test.py" --project . --test`
     - Prints a summary line with a build id (see **The loop**). `--instrumented` runs on one device; `--run` installs, launches and watches it.
+    - `--run` takes `--serial`, or the one ready emulator; a phone only by its serial.
     - Options: `--project`, `--module`/`-p`, `--variant`, `--clean`, `--test`, `--instrumented`, `--run`, `--activity`, `--observe`, `--suite`, `--serial`, `--get-errors`/`--get-warnings`/`--get-log <ID>`, `--list-builds`, `--verbose`, `--json`
     - Detail: [references/build_and_test.md](references/build_and_test.md)
 
@@ -199,7 +200,8 @@ Shared by the scripts and not run directly: `activity_state`, `adb_exec`, `anr_p
 
 17. **lifecycle.py** - Send the app in front home, kill its process as Android would, bring it back, and report what changed.
     - Run: `python3 "$SKILL_DIR/scripts/lifecycle.py" --process-death com.example.app`
-    - The pids, the activity that came back, each control that changed; not a verdict on the app's state. Watches the default-named process.
+    - The pids, the activity that came back, the controls that changed; not a verdict on the app's state. Watches the default-named process.
+    - Takes `--serial`, or the one ready emulator; a phone only by its serial.
     - Options: `--process-death`, `--serial`, `--verbose`, `--json`
     - Detail: [references/lifecycle.md](references/lifecycle.md)
 

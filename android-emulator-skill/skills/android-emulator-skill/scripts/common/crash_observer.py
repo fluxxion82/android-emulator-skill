@@ -287,13 +287,20 @@ class Observer:
         self._boot: str | None = None
         self._server: str | None = None
 
-    def open(self) -> None:
+    def open(self, boot: str | None = None) -> None:
         """The boot, system_server, then the cursor: before the launch is sent.
+
+        Args:
+            boot: The boot id the run chose its device in, or None. Read in
+                another boot, the serial names another device now (it
+                rebooted, or another emulator took its serial), and nothing
+                more is read or written on it.
 
         Raises:
             IdentityUnknownError: The uid or system_server's pid is not known.
             dump_read.DeviceGoneError, dump_read.ReadRefusedError: The device
-                went, or the boot or the cursor could not be read.
+                went or is in another boot than ``boot``, or the boot or the
+                cursor could not be read.
         """
         if self.uid is None:
             raise IdentityUnknownError(
@@ -303,6 +310,14 @@ class Observer:
             )
         try:
             self._boot = self._boot_id(self.serial)
+            if boot is not None and self._boot != boot:
+                raise adb_exec.DeviceNotFoundError(
+                    f"The device the run chose is no longer on {self.serial}: {self.serial} is "
+                    "in another boot now (the device rebooted, or another emulator took its "
+                    "serial), so the window was not opened and nothing was launched.",
+                    remedy=f"Check which device is {self.serial} now (`adb devices -l`), then "
+                    "run again.",
+                )
             server = self._system_server_pid(self.serial, timeout=dump_read.STATE_TIMEOUT)
         except adb_exec.DeviceError as error:
             raise dump_read.DeviceGoneError(error) from error

@@ -138,6 +138,23 @@ python3 "$SKILL_DIR/scripts/navigator.py" --find-text "Login" --tap --expect "We
 The last command taps, waits for the text the tap should bring, and prints the screen that
 followed. Every script has `--help`; `SKILL.md` lists each one with its flags.
 
+Two commands answer whether the app survived:
+
+```bash
+python3 "$SKILL_DIR/scripts/build_and_test.py" --project . --run
+python3 "$SKILL_DIR/scripts/lifecycle.py" --process-death com.example.app
+```
+
+The first builds, installs and launches the app, then reads the crash buffer. Its clean
+answer is bounded: no Java (`AndroidRuntime`) crash of the app's default-named process was
+observed from just before the launch to 30 seconds after it (`--observe` sets the window).
+ANRs and native crashes are not assessed. A window it could not read through to its end is
+"unknown" unless a crash was already verified in it, and never clean. The second sends the
+app in front home, kills its process as Android would, brings it back by its task's own
+intent and reports the controls whose text, checked or selected state changed. It reports
+what changed, not whether the state was kept: what the accessibility dump does not hold is
+not compared, and a password field's text is withheld.
+
 ## What it costs
 
 The numbers below are printed by a script, and a test fails if this file and the script
@@ -176,8 +193,8 @@ What this compares, and what it does not:
 
 | What the agent loads | bytes | tokens (estimate) |
 |---|---:|---:|
-| `SKILL.md` | 31,969 | ~7,992 |
-| `SKILL.md` plus its largest reference file | 77,102 | ~19,276 |
+| `SKILL.md` | 32,129 | ~8,032 |
+| `SKILL.md` plus its largest reference file | 77,262 | ~19,316 |
 | `SKILL.md` at v0.9.0, with no reference files beside it | 156,541 | ~39,135 |
 
 To reproduce it from a checkout:

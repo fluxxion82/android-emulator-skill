@@ -76,6 +76,8 @@ from __future__ import annotations
 import ast
 import re
 from collections import Counter
+from collections.abc import Iterator
+from itertools import product
 from pathlib import Path
 from typing import NamedTuple
 
@@ -155,12 +157,16 @@ def _called_name(node: ast.Call) -> str | None:
 
 
 def _functions_by_node(tree: ast.AST) -> dict[int, str]:
-    """Map every node to the innermost function enclosing it."""
+    """Map every node to the innermost function enclosing it.
+
+    ``ast.walk`` reaches a function before any function nested in it, so the
+    nested one, written later, is the one kept.
+    """
     enclosing: dict[int, str] = {}
     for func in ast.walk(tree):
         if isinstance(func, ast.FunctionDef | ast.AsyncFunctionDef):
             for node in ast.walk(func):
-                enclosing.setdefault(id(node), func.name)
+                enclosing[id(node)] = func.name
     return enclosing
 
 
@@ -596,11 +602,19 @@ QUOTED_ENUMERATION_FILES = frozenset(
 # text this finding is about. status_bar's set_battery / set_wifi keep their
 # numeric exemptions; nothing about them changed.
 KNOWN_QUOTED: tuple[Expectation, ...] = (
+    # launch_command builds the argv once, both to send and for lifecycle to
+    # record what it sends; launch_activity sends it.
+    Expectation(
+        "common/app_ops.py",
+        "launch_command",
+        QUOTED,
+        "*stopping, *pinned, quote_for_device_shell(component), *categorized, *extra_args",
+    ),
     Expectation(
         "common/app_ops.py",
         "launch_activity",
         QUOTED,
-        "*stopping, *pinned, quote_for_device_shell(component), *categorized, *extra_args",
+        "*launch_command(component, user=user, stop=stop, categories=categories, extras=extras)",
     ),
     Expectation("common/app_ops.py", "resolve_launcher", QUOTED, "quote_for_device_shell(package)"),
     Expectation(
@@ -665,10 +679,70 @@ KNOWN_QUOTED: tuple[Expectation, ...] = (
 )
 
 
+# A function, lambda or class opens a scope of its own.
+_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
+
+
+def _own_nodes(func: ast.AST) -> Iterator[ast.AST]:
+    """The nodes of ``func``'s own scope: none inside a function, lambda or class nested in it.
+
+    A nested helper's returns and assignments are its own. Read as its
+    enclosing function's, an unrelated helper unmade a builder, and a quoted
+    one listed a part that was never sent.
+    """
+    stack = list(ast.iter_child_nodes(func))
+    while stack:
+        node = stack.pop()
+        yield node
+        if not isinstance(node, _SCOPES):
+            stack.extend(ast.iter_child_nodes(node))
+
+
+def _binding_counts(root: ast.AST) -> dict[str, int]:
+    """How many times each name is bound anywhere under ``root``, in any form.
+
+    An assignment of any kind (``=``, ``+=``, a loop or ``with`` target, ``:=``),
+    a parameter, a ``def``, a class, an import, an ``except`` name, a ``match``
+    capture, or a ``global``/``nonlocal`` declaration. Counted across nested scopes on
+    purpose: a name bound twice anywhere is resolved as neither binding.
+    """
+    counts: Counter[str] = Counter()
+    for node in ast.walk(root):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store | ast.Del):
+            counts[node.id] += 1
+        elif isinstance(node, ast.arg):
+            counts[node.arg] += 1
+        elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            counts[node.name] += 1
+        elif isinstance(node, ast.alias):
+            counts[(node.asname or node.name).split(".")[0]] += 1
+        elif isinstance(node, ast.ExceptHandler | ast.MatchAs | ast.MatchStar) and node.name:
+            counts[node.name] += 1
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            counts[node.rest] += 1
+        elif isinstance(node, ast.Global | ast.Nonlocal):
+            counts.update(node.names)
+    return dict(counts)
+
+
+def _only_splatted(func: ast.AST, name: str) -> bool:
+    """Whether every read of ``name`` anywhere in ``func`` is a splat (``*name``).
+
+    A list can be changed after it is bound (``parts.append(raw)``,
+    ``parts[0] = raw``, or handed to a function that does); a splat only reads it.
+    """
+    splats = {id(node.value) for node in ast.walk(func) if isinstance(node, ast.Starred)}
+    return all(
+        id(node) in splats
+        for node in ast.walk(func)
+        if isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, ast.Load)
+    )
+
+
 class _QuotingScope:
     """What a name means inside one function of one module.
 
-    Three resolutions, and each earns its place by removing a hand-written
+    Four resolutions, and each earns its place by removing a hand-written
     exemption that would otherwise have to be trusted:
 
     * a *literal* is a string constant, a conditional between two literals
@@ -678,34 +752,58 @@ class _QuotingScope:
       every return is a call to it (``keyboard._escape_text``);
     * a value is *quoted* if it is a quoter call, or a local assigned once from
       one, or from a comprehension mapping one over a sequence
-      (``[quote_for_device_shell(a) for a in argv]``).
+      (``[quote_for_device_shell(a) for a in argv]``) that is only ever splatted;
+    * an *argv builder* (:func:`_builder_names`) is called inline and splatted,
+      by its bare name: ``*launch_command(...)``. Its list is as safe as its
+      parts. A name bound anywhere else in the module, a parameter of some
+      function included, is no builder's.
+
+    "Assigned once" counts every binding of the name anywhere in the function,
+    nested scopes included, parameters too (:func:`_binding_counts`).
     """
 
-    def __init__(self, module_literals: set[str], quoters: set[str], func: ast.AST | None) -> None:
+    def __init__(
+        self,
+        module_literals: set[str],
+        quoters: set[str],
+        func: ast.AST | None,
+        builders: dict[str, bool] | None = None,
+    ) -> None:
         self._module_literals = module_literals
         self._quoters = quoters
+        # Argv builders: name -> whether one of its parts is quoted, as against
+        # all literal.
+        self._builders = builders or {}
         self._local_literals: set[str] = set()
         self._local_quoted: set[str] = set()
         if func is None:
             return
 
-        counts: dict[str, int] = {}
+        counts = _binding_counts(func)
         literals: set[str] = set()
         quoted: set[str] = set()
-        for node in ast.walk(func):
+        for node in _own_nodes(func):
             if not isinstance(node, ast.Assign):
                 continue
             for target in node.targets:
-                if not isinstance(target, ast.Name):
+                if not isinstance(target, ast.Name) or counts.get(target.id) != 1:
                     continue
-                counts[target.id] = counts.get(target.id, 0) + 1
                 if self._is_literal(node.value, locals_too=False):
                     literals.add(target.id)
-                if self._is_quoter_call(node.value):
+                elif self._is_quoter_call(node.value):
+                    if not isinstance(node.value, ast.Call) and not _only_splatted(func, target.id):
+                        continue  # a list of quoted parts, changed or handed on after
                     quoted.add(target.id)
-        # A name rebound more than once is not resolvable by inspection.
-        self._local_literals = {name for name in literals if counts.get(name) == 1}
-        self._local_quoted = {name for name in quoted if counts.get(name) == 1}
+        self._local_literals = literals
+        self._local_quoted = quoted
+
+    def builder_of(self, node: ast.AST) -> str | None:
+        """The argv builder this is an inline call to, by its bare name."""
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            name = node.func.id
+            if name in self._builders:
+                return name
+        return None
 
     def _is_quoter_call(self, node: ast.AST) -> bool:
         if isinstance(node, ast.Call):
@@ -737,19 +835,31 @@ class _QuotingScope:
         """
         if self._is_quoter_call(node):
             return True
+        builder = self.builder_of(node)
+        if builder is not None:
+            return self._builders[builder]
         return isinstance(node, ast.Name) and node.id in self._local_quoted
 
     def is_safe(self, node: ast.AST) -> bool:
         """Whether this argument may cross the device shell as it stands."""
-        return self._is_literal(node) or self.is_quoted(node)
+        return self._is_literal(node) or self.is_quoted(node) or self.builder_of(node) is not None
 
 
 def _module_literal_names(tree: ast.Module) -> set[str]:
+    """Module-level names assigned a constant, and bound nowhere else in the module."""
+    counts = _binding_counts(tree)
     names: set[str] = set()
     for node in tree.body:
         if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant):
-            names.update(t.id for t in node.targets if isinstance(t, ast.Name))
+            names.update(
+                t.id for t in node.targets if isinstance(t, ast.Name) and counts.get(t.id) == 1
+            )
     return names
+
+
+def _returns(func: ast.AST) -> list[ast.Return]:
+    """``func``'s own returns, none of a function nested in it."""
+    return [node for node in _own_nodes(func) if isinstance(node, ast.Return)]
 
 
 def _quoter_names(tree: ast.AST) -> set[str]:
@@ -763,12 +873,48 @@ def _quoter_names(tree: ast.AST) -> set[str]:
     for func in ast.walk(tree):
         if not isinstance(func, ast.FunctionDef | ast.AsyncFunctionDef):
             continue
-        returns = [n for n in ast.walk(func) if isinstance(n, ast.Return) and n.value is not None]
+        returns = [node for node in _returns(func) if node.value is not None]
         if returns and all(
             isinstance(r.value, ast.Call) and _called_name(r.value) in names for r in returns
         ):
             names.add(func.name)
     return names
+
+
+def _unstarred(node: ast.expr) -> ast.expr:
+    return node.value if isinstance(node, ast.Starred) else node
+
+
+def _builder_names(
+    tree: ast.Module, module_literals: set[str], quoters: set[str]
+) -> dict[str, ast.FunctionDef | ast.AsyncFunctionDef]:
+    """Module-level functions that only return a list whose every part may cross the device shell.
+
+    A part is a literal, a quoter call, or a splat of a name the function bound
+    once to one. ``app_ops.launch_command`` builds the argv once, both to send
+    and for lifecycle to record what it sends. A builder is one ``def`` of a
+    name bound nowhere else in the module, and its returns are its own
+    (:func:`_returns`). A call that splats one inline is resolved as its list
+    is (:meth:`_QuotingScope.builder_of`); a list bound to a name first is not,
+    since it can be changed before it is sent. A builder that leaves one part
+    unquoted is no builder, and the call that sends it is flagged. A method is
+    never one: ``x.name(...)`` may be any function of that name.
+    """
+    counts = _binding_counts(tree)
+    builders: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
+    for func in tree.body:
+        if not isinstance(func, ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        if counts.get(func.name) != 1:
+            continue
+        returns = _returns(func)
+        if not returns or not all(isinstance(node.value, ast.List) for node in returns):
+            continue
+        scope = _QuotingScope(module_literals, quoters, func)
+        parts = [_unstarred(part) for node in returns for part in node.value.elts]
+        if all(scope.is_safe(part) for part in parts):
+            builders[func.name] = func
+    return builders
 
 
 def scan_quoting(filename: str, source: str, *, report: str = UNQUOTED) -> list[Site]:
@@ -789,19 +935,29 @@ def scan_quoting(filename: str, source: str, *, report: str = UNQUOTED) -> list[
     tree = ast.parse(source, filename=filename)
     module_literals = _module_literal_names(tree)
     quoters = _quoter_names(tree)
+    builders = _builder_names(tree, module_literals, quoters)
+    quotes_a_part = {
+        name: any(
+            _QuotingScope(module_literals, quoters, func).is_quoted(_unstarred(part))
+            for node in _returns(func)
+            for part in node.value.elts
+        )
+        for name, func in builders.items()
+    }
+    sent_builders: set[str] = set()
     enclosing = _functions_by_node(tree)
     owner: dict[int, ast.AST] = {}
     for func in ast.walk(tree):
         if isinstance(func, ast.FunctionDef | ast.AsyncFunctionDef):
             for node in ast.walk(func):
-                owner.setdefault(id(node), func)
+                owner[id(node)] = func  # the innermost, as _functions_by_node
 
     forwarders: set[str] = set()
     sites: list[Site] = []
 
     def classify(args: list[ast.expr], func: ast.AST | None) -> list[str]:
         """The arguments of one call that fall into the population asked for."""
-        scope = _QuotingScope(module_literals, quoters, func)
+        scope = _QuotingScope(module_literals, quoters, func, quotes_a_part)
         found: list[str] = []
         for arg in args:
             value = arg.value if isinstance(arg, ast.Starred) else arg
@@ -810,9 +966,17 @@ def scan_quoting(filename: str, source: str, *, report: str = UNQUOTED) -> list[
                 if isinstance(value, ast.Name) and vararg is not None and value.id == vararg.arg:
                     forwarders.add(func.name)
                     continue
+            if not isinstance(arg, ast.Starred) and scope.builder_of(value) is not None:
+                # A builder's list sent unsplatted is one argv element.
+                if report != QUOTED:
+                    found.append(ast.unparse(arg))
+                continue
             if report == QUOTED:
                 if scope.is_quoted(value):
                     found.append(ast.unparse(arg))
+                    builder = scope.builder_of(value)
+                    if builder is not None:
+                        sent_builders.add(builder)
                 continue
             if not scope.is_safe(value):
                 found.append(ast.unparse(arg))
@@ -846,6 +1010,17 @@ def scan_quoting(filename: str, source: str, *, report: str = UNQUOTED) -> list[
         detail = classify(node.args, func)
         if detail:
             record(node, detail)
+
+    # A builder whose list was sent: its own quoted parts, where it builds them.
+    for name in sorted(sent_builders):
+        func = builders[name]
+        scope = _QuotingScope(module_literals, quoters, func)
+        for node in _returns(func):
+            detail = [
+                ast.unparse(part) for part in node.value.elts if scope.is_quoted(_unstarred(part))
+            ]
+            if detail:
+                sites.append(Site(filename, name, node.lineno, report, ", ".join(detail)))
 
     return sorted(sites, key=lambda site: site.line)
 
@@ -938,6 +1113,196 @@ def wipe(serial, package):
 """
 
 
+# app_ops.launch_command's shape: the argv is built by one function and splatted,
+# inline, where another sends it.
+_SYNTHETIC_BUILT = """
+from common.adb_exec import run_adb
+from common.device_utils import quote_for_device_shell
+
+
+def clear_command(package):
+    return ["pm", "clear", quote_for_device_shell(package)]
+
+
+def wipe(serial, package):
+    return run_adb("shell", serial, *clear_command(package))
+"""
+
+_SENT_INLINE = '    return run_adb("shell", serial, *clear_command(package))\n'
+
+
+def test_the_quoting_guard_resolves_an_argv_builder():
+    """The call is quoted where it is sent, and the builder's parts where it builds them."""
+    assert scan_quoting("synthetic.py", _SYNTHETIC_BUILT) == []
+    found = scan_quoting("synthetic.py", _SYNTHETIC_BUILT, report=QUOTED)
+    assert [(site.function, site.detail) for site in found] == [
+        ("clear_command", "quote_for_device_shell(package)"),
+        ("wipe", "*clear_command(package)"),
+    ], found
+
+
+def test_an_argv_builder_that_leaves_a_value_unquoted_is_flagged_where_it_is_sent():
+    """The was-caught control: a builder that drops its quoting is no builder."""
+    source = _SYNTHETIC_BUILT.replace("quote_for_device_shell(package)]", "package]")
+    assert '"clear", package]' in source
+
+    found = scan_quoting("synthetic.py", source)
+
+    assert [(site.function, site.detail) for site in found] == [
+        ("wipe", "*clear_command(package)")
+    ], found
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "flagged"),
+    [
+        (
+            _SENT_INLINE,
+            "    argv = clear_command(package)\n    argv.append(package)\n"
+            '    return run_adb("shell", serial, *argv)\n',
+            "*argv",
+        ),
+        (
+            _SENT_INLINE,
+            _SENT_INLINE.replace("*clear_command", "*other.clear_command"),
+            "*other.clear_command(package)",
+        ),
+        (
+            "def wipe(serial, package):\n",
+            "def wipe(serial, package, clear_command=None):\n",
+            "*clear_command(package)",
+        ),
+        (
+            "\n\ndef wipe(",
+            "\n\ndef clear_command(package):\n    return [package]\n\n\ndef wipe(",
+            "*clear_command(package)",
+        ),
+    ],
+    ids=["bound-then-changed", "another-module-s", "a-parameter-of-its-name", "defined-twice"],
+)
+def test_an_argv_builder_is_resolved_only_where_it_is_the_one_sent(old, new, flagged):
+    """Each is a call whose list may not be the builder's as it built it."""
+    assert _SYNTHETIC_BUILT.count(old) == 1
+    source = _SYNTHETIC_BUILT.replace(old, new)
+
+    found = scan_quoting("synthetic.py", source)
+
+    assert [(site.function, site.detail) for site in found] == [("wipe", flagged)], found
+
+
+def test_an_argv_builder_s_list_sent_as_one_argument_is_flagged_and_not_credited():
+    """Sent unsplatted, the list is one argv element, whatever its parts are."""
+    source = _SYNTHETIC_BUILT.replace("*clear_command(package)", "clear_command(package)")
+    assert "*clear_command" not in source
+
+    found = scan_quoting("synthetic.py", source)
+
+    assert [(site.function, site.detail) for site in found] == [
+        ("wipe", "clear_command(package)")
+    ], found
+    assert scan_quoting("synthetic.py", source, report=QUOTED) == []
+
+
+def test_a_helper_nested_in_an_argv_builder_is_its_own():
+    """One returning a string leaves the builder one; one returning a quoted list adds
+    nothing to the parts listed as sent."""
+    built = '    return ["pm", "clear", quote_for_device_shell(package)]\n'
+    helpers = (
+        '    def note():\n        return "unused"\n\n'
+        "    def listed():\n        return [quote_for_device_shell(package)]\n\n"
+    )
+    assert _SYNTHETIC_BUILT.count(built) == 1
+    source = _SYNTHETIC_BUILT.replace(built, helpers + built)
+
+    assert scan_quoting("synthetic.py", source) == []
+    found = scan_quoting("synthetic.py", source, report=QUOTED)
+    assert [(site.function, site.detail) for site in found] == [
+        ("clear_command", "quote_for_device_shell(package)"),
+        ("wipe", "*clear_command(package)"),
+    ], found
+
+
+_HEADER = """
+from common.adb_exec import run_adb
+from common.device_utils import quote_for_device_shell
+"""
+
+
+@pytest.mark.parametrize(
+    ("source", "function", "flagged"),
+    [
+        (
+            _HEADER + "\n\ndef wipe(serial, packages, raw):\n"
+            "    parts = [quote_for_device_shell(p) for p in packages]\n"
+            "    parts.append(raw)\n"
+            '    return run_adb("shell", serial, "pm", *parts)\n',
+            "wipe",
+            "*parts",
+        ),
+        (
+            _HEADER + "\n\ndef wipe(serial, raw):\n"
+            "    name = quote_for_device_shell(raw)\n"
+            "    name += raw\n"
+            '    return run_adb("shell", serial, "pm", "clear", name)\n',
+            "wipe",
+            "name",
+        ),
+        (
+            _HEADER + '\nMODE = "clear"\n\n\ndef reset(value):\n    global MODE\n'
+            "    MODE = value\n\n\ndef wipe(serial):\n"
+            '    return run_adb("shell", serial, "pm", MODE)\n',
+            "wipe",
+            "MODE",
+        ),
+        (
+            _HEADER + "\n\ndef outer(serial, package):\n"
+            "    quoted = quote_for_device_shell(package)\n\n"
+            "    def inner(quoted):\n"
+            '        return run_adb("shell", serial, "pm", "clear", quoted)\n\n'
+            "    return inner(package)\n",
+            "inner",
+            "quoted",
+        ),
+        (
+            _HEADER + "\n\ndef wipe(serial, raw, pair):\n"
+            "    name = quote_for_device_shell(raw)\n"
+            "    match pair:\n"
+            "        case [name, *_rest]:\n"
+            "            pass\n"
+            '    return run_adb("shell", serial, "pm", "clear", name)\n',
+            "wipe",
+            "name",
+        ),
+    ],
+    ids=[
+        "a-quoted-list-changed-after",
+        "a-quoted-value-added-to",
+        "a-constant-rebound",
+        "a-name-of-the-enclosing-function",
+        "a-quoted-value-rebound-by-a-match",
+    ],
+)
+def test_a_name_resolves_only_while_it_holds_what_was_resolved(source, function, flagged):
+    """A name is read as what it was bound to only if nothing binds it again, and a list
+    only if it is only ever splatted; a call is read in the function it is in."""
+    found = scan_quoting("synthetic.py", source)
+
+    assert [(site.function, site.detail) for site in found] == [(function, flagged)], found
+
+
+def test_a_call_in_a_nested_function_is_read_in_its_own_scope():
+    """The negative control: what the nested function quoted itself is quoted."""
+    source = (
+        _HEADER + "\n\ndef outer(serial, raw):\n"
+        "    def inner(package):\n"
+        "        quoted = quote_for_device_shell(package)\n"
+        '        return run_adb("shell", serial, "pm", "clear", quoted)\n\n'
+        "    return inner(raw)\n"
+    )
+
+    assert scan_quoting("synthetic.py", source) == []
+
+
 def test_the_quoting_guard_flags_a_synthetic_violation():
     """Anti-vacuity: prove the detector fires before trusting that it is quiet."""
     found = scan_quoting("synthetic.py", _SYNTHETIC_UNQUOTED)
@@ -1012,6 +1377,437 @@ def test_the_quoting_exemptions_do_not_rot():
         f"{stale} are exempted from the quoting guard but no longer reach the "
         f"device shell with a non-literal at all. Delete them."
     )
+
+
+# ===========================================================================
+# (a2) adb's output is read as UTF-8, whatever the host's locale
+# ===========================================================================
+
+ADB_DECODING = "adb-decoding"
+
+# The subprocess calls that run an argv and can decode what it prints.
+_SUBPROCESS_CALLS = frozenset({"run", "Popen", "check_output", "check_call", "call"})
+
+_TEXT_KEYWORDS = ("text", "universal_newlines", "encoding", "errors")
+
+# Parameters that hold an adb argv by contract rather than by construction:
+# (file, function, parameter). run_argv runs what its callers built.
+ADB_ARGV_PARAMETERS = frozenset({("common/adb_exec.py", "run_argv", "cmd")})
+
+_PINNED = object()
+_UNKNOWN = object()
+
+
+class _AdbArgvs:
+    """Which expressions in one module are an adb argv.
+
+    One is built by an argv builder (an import of one under any alias, or a
+    function in the scripts that returns an adb argv -- ``build_logcat_command``
+    on a class, say), is a literal list or tuple whose first item is ``"adb"``
+    (or a splat of one), adds to one, or is a name bound to one in the
+    innermost scope that binds it, a nested function reading its enclosing
+    function's included. A parameter is an adb argv only where
+    ``ADB_ARGV_PARAMETERS`` says so.
+    """
+
+    def __init__(self, filename: str, tree: ast.Module, builders: frozenset[str]):
+        self.lookup = _sink_lookup(tree)
+        self.builders = builders
+        self.tree = tree
+        self.owner: dict[int, ast.AST] = {}
+        self.bindings: dict[int, dict[str, list[object]]] = {}
+        for scope in [tree, *(node for node in ast.walk(tree) if isinstance(node, _SCOPES))]:
+            names = self.bindings.setdefault(id(scope), {})
+            if isinstance(scope, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
+                arguments = scope.args
+                for arg in [
+                    *arguments.posonlyargs,
+                    *arguments.args,
+                    *arguments.kwonlyargs,
+                    *(a for a in (arguments.vararg, arguments.kwarg) if a is not None),
+                ]:
+                    pinned = (filename, getattr(scope, "name", None), arg.arg)
+                    names.setdefault(arg.arg, []).append(
+                        _PINNED if pinned in ADB_ARGV_PARAMETERS else None
+                    )
+            for node in _own_nodes(scope):
+                self.owner[id(node)] = scope
+                if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+                    names.setdefault(node.id, [])
+                if isinstance(node, ast.Assign):
+                    for target in node.targets:
+                        if isinstance(target, ast.Name):
+                            names.setdefault(target.id, []).append(node.value)
+                elif isinstance(node, ast.AnnAssign | ast.NamedExpr) and node.value is not None:
+                    if isinstance(node.target, ast.Name):
+                        names.setdefault(node.target.id, []).append(node.value)
+
+    def _chain(self, scope: ast.AST) -> Iterator[ast.AST]:
+        """``scope`` and the scopes its names resolve in, innermost first; no class body."""
+        first = True
+        while scope is not None:
+            if first or not isinstance(scope, ast.ClassDef):
+                yield scope
+            first = False
+            scope = self.owner.get(id(scope))
+
+    def is_adb(self, node: ast.AST, resolving: frozenset[tuple[int, str]] = frozenset()) -> bool:
+        if isinstance(node, ast.Call):
+            return self.lookup.canonical(node) is not None or _called_name(node) in self.builders
+        if isinstance(node, ast.List | ast.Tuple) and node.elts:
+            first = node.elts[0]
+            if isinstance(first, ast.Starred):
+                return self.is_adb(first.value, resolving)
+            return isinstance(first, ast.Constant) and first.value == "adb"
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            return self.is_adb(node.left, resolving)
+        if isinstance(node, ast.Name):
+            for scope in self._chain(self.owner.get(id(node), self.tree)):
+                values = self.bindings[id(scope)].get(node.id)
+                if values is None:
+                    continue
+                key = (id(scope), node.id)
+                if key in resolving:
+                    return False
+                return any(
+                    value is _PINNED
+                    or (isinstance(value, ast.AST) and self.is_adb(value, resolving | {key}))
+                    for value in values
+                )
+        return False
+
+
+def _value(node: ast.AST | None, env: dict[str, bool]) -> object:
+    """What a keyword's expression is when each name in it holds ``env``'s value."""
+    if node is None:
+        return None
+    if isinstance(node, ast.Constant):
+        return node.value
+    if isinstance(node, ast.Name) and node.id in env:
+        return env[node.id]
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+        operand = _value(node.operand, env)
+        return _UNKNOWN if operand is _UNKNOWN else not operand
+    if isinstance(node, ast.IfExp):
+        test = _value(node.test, env)
+        if test is _UNKNOWN:
+            return _UNKNOWN
+        return _value(node.body if test else node.orelse, env)
+    return _UNKNOWN
+
+
+def _decodes_by_locale(call: ast.Call) -> bool:
+    """Whether the call can decode in text mode with other than UTF-8 and ``replace``.
+
+    Each name the decoding keywords use is taken as True and as False in turn
+    (``text=not raw_text, encoding=None if raw_text else "utf-8"`` is the
+    shape in use), so a condition that picks the locale for the text branch is
+    seen, not just a ``"utf-8"`` somewhere in it. Text mode is any of the four
+    keywords that is not None or False; an expression it cannot evaluate is
+    taken as text mode, and as not ``"utf-8"``.
+    """
+    keywords = {keyword.arg: keyword.value for keyword in call.keywords if keyword.arg}
+    exprs = [keywords.get(name) for name in _TEXT_KEYWORDS]
+    names = sorted(
+        {
+            node.id
+            for expr in exprs
+            if expr is not None
+            for node in ast.walk(expr)
+            if isinstance(node, ast.Name)
+        }
+    )
+    for values in product((False, True), repeat=len(names)):
+        text, newlines, encoding, errors = (
+            _value(e, dict(zip(names, values, strict=True))) for e in exprs
+        )
+        textual = any(v is _UNKNOWN or v not in (None, False) for v in (text, newlines)) or any(
+            v is not None for v in (encoding, errors)
+        )
+        if textual and (encoding != "utf-8" or errors != "replace"):
+            return True
+    return False
+
+
+def adb_argv_builders(trees: dict[str, ast.Module]) -> frozenset[str]:
+    """Names of the functions in ``trees`` that return an adb argv, to a fixpoint."""
+    names: frozenset[str] = frozenset()
+    while True:
+        found = set(names)
+        for filename, tree in trees.items():
+            argvs = _AdbArgvs(filename, tree, names)
+            for func in ast.walk(tree):
+                if isinstance(func, ast.FunctionDef | ast.AsyncFunctionDef) and any(
+                    ret.value is not None and argvs.is_adb(ret.value) for ret in _returns(func)
+                ):
+                    found.add(func.name)
+        if found == names:
+            return names
+        names = frozenset(found)
+
+
+def scan_adb_decoding(
+    filename: str, source: str, builders: frozenset[str] | None = None
+) -> list[Site]:
+    """Every subprocess call that runs an adb argv and decodes it other than as UTF-8.
+
+    Android writes UTF-8 whatever the host's locale is; a text-mode call with
+    no ``encoding`` decodes it in the locale's, so under ``LC_ALL=C`` a
+    multilingual answer raised or read as replacement characters. Such a call
+    must say ``encoding="utf-8"`` and ``errors="replace"`` wherever it is in
+    text mode (a stream cut inside a character is read with it replaced).
+    ``builders`` defaults to the functions this one module defines.
+    """
+    tree = ast.parse(source, filename=filename)
+    if builders is None:
+        builders = adb_argv_builders({filename: tree})
+    argvs = _AdbArgvs(filename, tree, builders)
+    enclosing = _functions_by_node(tree)
+    sites: list[Site] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or _called_name(node) not in _SUBPROCESS_CALLS:
+            continue
+        if not node.args or not argvs.is_adb(node.args[0]) or not _decodes_by_locale(node):
+            continue
+        sites.append(
+            Site(filename, enclosing.get(id(node), "<module>"), node.lineno, ADB_DECODING, "")
+        )
+    return sorted(sites, key=lambda site: site.line)
+
+
+def _script_trees() -> dict[str, ast.Module]:
+    return {
+        _relative(path): ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for path in _script_files()
+    }
+
+
+def _script_builders() -> frozenset[str]:
+    return adb_argv_builders(_script_trees())
+
+
+def adb_decoding_by_locale() -> list[Site]:
+    builders = _script_builders()
+    found: list[Site] = []
+    for path in _script_files():
+        source = path.read_text(encoding="utf-8")
+        found.extend(scan_adb_decoding(_relative(path), source, builders))
+    return found
+
+
+def test_every_adb_call_in_text_mode_reads_utf8():
+    offenders = adb_decoding_by_locale()
+    assert not offenders, (
+        "these run adb in text mode in the host's locale:\n  "
+        + "\n  ".join(str(site) for site in offenders)
+        + '\nPass encoding="utf-8" and errors="replace", as common/adb_exec.py does.'
+    )
+
+
+_DECODED_BY_LOCALE = """
+import subprocess
+from common.device_utils import build_adb_command as argv
+
+
+def listed(serial):
+    cmd = argv("shell", serial, "cmd", "notification", "list")
+    return subprocess.run(cmd, capture_output=True, text=True, check=False)
+
+
+def inline(serial):
+    return subprocess.run(argv("shell", serial, "ls"), text=True, check=False)
+
+
+def literal():
+    return subprocess.run(["adb", "devices"], universal_newlines=True, check=False)
+
+
+def bound_literal(serial):
+    cmd = ["adb", "-s", serial, "shell", "ls"]
+    return subprocess.check_output(cmd, text=True)
+
+
+def errors_only(serial):
+    return subprocess.run(argv("shell", serial, "ls"), text=True, encoding="utf-8", check=False)
+
+
+def inverted(serial, raw_text):
+    return subprocess.run(
+        argv("shell", serial, "ls"),
+        text=not raw_text,
+        encoding="utf-8" if raw_text else None,
+        errors="replace",
+        check=False,
+    )
+
+
+class Reader:
+    def build(self):
+        return argv("logcat", self.serial, "-d")
+
+    def read(self):
+        return subprocess.run(self.build(), text=True, check=False)
+
+
+def spawned(serial):
+    cmd = Reader().build()
+
+    def spawn():
+        return subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True)
+
+    return spawn()
+"""
+
+_DECODED_AS_UTF8 = """
+import subprocess
+from common.device_utils import build_adb_command
+
+
+def listed(serial):
+    cmd = build_adb_command("shell", serial, "cmd", "notification", "list")
+    return subprocess.run(
+        cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False
+    )
+
+
+def raw(serial):
+    return subprocess.run(build_adb_command("exec-out", serial, "cat", "f"), check=False)
+
+
+def raw_said(serial, raw_text):
+    return subprocess.run(
+        build_adb_command("shell", serial, "ls"),
+        text=not raw_text,
+        encoding=None if raw_text else "utf-8",
+        errors=None if raw_text else "replace",
+        check=False,
+    )
+
+
+def gradle():
+    return subprocess.run(["./gradlew", "tasks"], text=True, check=False)
+
+
+def elsewhere(serial):
+    cmd = ["ls"]
+    return subprocess.run(cmd, text=True, check=False)
+
+
+def shadowed(serial):
+    cmd = build_adb_command("shell", serial, "ls")
+
+    def run(cmd):
+        return subprocess.run(cmd, text=True, check=False)
+
+    return run(["ls"]), cmd
+"""
+
+
+def test_the_decoding_guard_flags_each_way_adb_is_decoded_by_locale():
+    found = scan_adb_decoding("synthetic.py", _DECODED_BY_LOCALE)
+    assert [site.function for site in found] == [
+        "listed",
+        "inline",
+        "literal",
+        "bound_literal",
+        "errors_only",
+        "inverted",
+        "read",
+        "spawn",
+    ]
+
+
+def test_the_decoding_guard_accepts_utf8_binary_and_other_tools():
+    assert scan_adb_decoding("synthetic.py", _DECODED_AS_UTF8) == []
+
+
+def test_the_decoding_guard_reads_a_name_in_its_own_function():
+    """A name bound to an adb argv in one function says nothing of that name in another."""
+    source = _DECODED_AS_UTF8.replace('    cmd = ["ls"]\n', "")
+    assert source != _DECODED_AS_UTF8
+    assert scan_adb_decoding("synthetic.py", source) == []
+    bound = source.replace(
+        "def elsewhere(serial):\n",
+        'def elsewhere(serial):\n    cmd = build_adb_command("shell", serial, "ls")\n',
+    )
+    assert bound != source
+    found = scan_adb_decoding("synthetic.py", bound)
+    assert [site.function for site in found] == ["elsewhere"]
+
+
+# Each adb subprocess call in the scripts that decodes right today, and one way
+# of making it decode by locale: the guard must report the mutated call.
+_TODAY_S_ADB_CALLS = [
+    (
+        "common/adb_exec.py",
+        '            encoding="utf-8" if text else None,\n',
+        "",
+    ),
+    (
+        "common/adb_exec.py",
+        '            encoding=None if raw_text else "utf-8",\n',
+        '            encoding="utf-8" if raw_text else None,\n',
+    ),
+    (
+        "log_monitor.py",
+        "            self.log_process = subprocess.Popen(\n                cmd,\n",
+        "            self.log_process = subprocess.Popen(\n                cmd,\n"
+        "                text=True,\n",
+    ),
+    (
+        "anr_watcher.py",
+        "                self._process = subprocess.Popen(\n                    cmd,\n",
+        "                self._process = subprocess.Popen(\n                    cmd,\n"
+        "                    text=True,\n",
+    ),
+    (
+        "anr_watcher.py",
+        "                return subprocess.Popen(\n                    cmd,\n",
+        "                return subprocess.Popen(\n                    cmd,\n"
+        "                    text=True,\n",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("filename", "old", "new"),
+    _TODAY_S_ADB_CALLS,
+    ids=["run_argv", "run_adb-inverted", "log_monitor", "anr_watcher-watch", "anr_watcher-spawn"],
+)
+def test_the_decoding_guard_sees_each_of_today_s_adb_calls(filename, old, new):
+    """Anti-vacuity, per site: each call is reached, and decoding it by locale is reported."""
+    source = (SCRIPTS / filename).read_text(encoding="utf-8")
+    assert source.count(old) == 1
+    mutated = source.replace(old, new)
+    assert mutated != source
+    builders = _script_builders()
+
+    before = scan_adb_decoding(filename, source, builders)
+    after = scan_adb_decoding(filename, mutated, builders)
+
+    assert before == []
+    assert len(after) == 1, after
+
+
+def test_each_pinned_adb_argv_parameter_is_still_run():
+    """An entry of ADB_ARGV_PARAMETERS names a parameter that a subprocess call still runs."""
+    for filename, function, parameter in ADB_ARGV_PARAMETERS:
+        tree = ast.parse((SCRIPTS / filename).read_text(encoding="utf-8"))
+        funcs = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name == function
+        ]
+        assert len(funcs) == 1, (filename, function)
+        assert parameter in {arg.arg for arg in funcs[0].args.args}, (function, parameter)
+        assert any(
+            isinstance(node, ast.Call)
+            and _called_name(node) in _SUBPROCESS_CALLS
+            and node.args
+            and isinstance(node.args[0], ast.Name)
+            and node.args[0].id == parameter
+            for node in _own_nodes(funcs[0])
+        ), (function, parameter)
 
 
 # ===========================================================================

@@ -2874,6 +2874,89 @@ def _more_than_one_device(_scratch: Path, _serial: str, _extra: dict) -> Capture
     return Capture(result.stdout, result.stderr, result.returncode)
 
 
+def _unknown_transport(*args: str) -> Callable[[Path, str, dict], Capture]:
+    """``adb -t <id> ARGS`` for a transport id no device holds.
+
+    What a call bound to a device's transport says once that device is gone:
+    a reboot gives an emulator a new transport id, and the old one is no
+    device's (seen by hand: 145 before a reboot, 148 after it, and
+    ``-t 145`` refused both during and after it). Host adb only, and it can
+    reach no device: the id is past every id the host lists.
+    """
+
+    def capture(_scratch: Path, _serial: str, extra: dict) -> Capture:
+        listing = _run_host_adb(["devices", "-l"], timeout=15).stdout
+        unused = str(
+            max(map(int, re.findall(r"\btransport_id:(\d+)", listing)), default=0) + 100000
+        )
+        extra["transport_id"] = unused
+        try:
+            result = subprocess.run(
+                ["adb", "-t", unused, *args],
+                capture_output=True,
+                text=True,
+                timeout=DEFAULT_TIMEOUT,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise CaptureError(f"timed out after {DEFAULT_TIMEOUT}s") from exc
+        return Capture(result.stdout, result.stderr, result.returncode)
+
+    return capture
+
+
+def _lost_mid_command(_scratch: Path, serial: str, extra: dict) -> Capture:
+    """``adb -t <id> shell sleep 40`` while its emulator reboots under it.
+
+    What a call bound to a device's transport answers when the device goes
+    away while the command runs: the shell is started, the emulator rebooted
+    4 s in, and the shell's own answer is the capture (seen by hand: exit
+    255, nothing on either stream). The emulator is waited for
+    (``wait-for-device``, then ``sys.boot_completed``) before the capture is
+    returned, so a run never ends with the device down.
+    """
+    transport = _the_emulator_s_transport(serial, "adb_shell_lost_mid_command")
+    extra["transport_id"] = transport
+    shell = subprocess.Popen(
+        ["adb", "-t", transport, "shell", "sleep", "40"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    ended = rebooting = False
+    try:
+        time.sleep(4)
+        # Checked again right before the reboot. A shell that ended in the wait has
+        # lost its device already, or its adb server restarted, which numbers
+        # transports from 1 again; and the transport must still be this
+        # emulator's. Only the moment between this listing and the reboot is left.
+        if shell.poll() is not None:
+            raise CaptureError("the shell ended before the reboot; nothing was rebooted")
+        if _the_emulator_s_transport(serial, "adb_shell_lost_mid_command") != transport:
+            raise CaptureError(
+                f"{serial} is no longer listed on transport {transport}; nothing was rebooted"
+            )
+        rebooting = True
+        _reboot_transport(transport)
+        try:
+            stdout, stderr = shell.communicate(timeout=60)
+        except subprocess.TimeoutExpired as exc:
+            raise CaptureError("the shell did not end within 60 s of the reboot") from exc
+        ended = True
+    finally:
+        if not ended:
+            shell.kill()
+            shell.wait(timeout=10)
+        if rebooting:
+            _run(["wait-for-device"], serial, timeout=_REBOOT_BACK_WITHIN_S)
+            deadline = time.monotonic() + _REBOOT_BACK_WITHIN_S
+            while not _booted(serial):
+                if time.monotonic() > deadline:
+                    raise CaptureError(f"{serial} did not finish booting within the wait")
+                time.sleep(2)
+    return Capture(stdout, stderr, shell.returncode)
+
+
 def _waiting_for_device(_scratch: Path, _serial: str, _extra: dict) -> Capture:
     """What a streaming `adb logcat` says while its device is not there: it waits.
 
@@ -4343,6 +4426,52 @@ def _rebooted_back(serial: str) -> None:
         raise CaptureError(f"{serial} has not finished booting (sys.boot_completed != 1)")
 
 
+def _the_emulator_s_transport(serial: str, fixture: str) -> str:
+    """The transport id of the one ready emulator row listed as ``serial``.
+
+    Both rebooting recorders check their target with it before any reboot: a
+    USB device listed as ``emulator-<port>`` is no emulator. The one that
+    waits before its reboot (adb_shell_lost_mid_command) asks again right
+    before it and reboots by this transport, since another emulator that took
+    the serial meanwhile is on another; adb_devices_offline reboots by serial
+    right after its check, as its recorded manifest command says.
+
+    Raises:
+        CaptureError: ``serial`` is not one ready emulator row with one
+            transport id.
+    """
+    if not serial or not _EMULATOR_SERIAL_RE.fullmatch(serial):
+        raise CaptureError(f"{fixture} reboots its target; {serial!r} is no emulator")
+    listing = _run_host_adb(["devices", "-l"], timeout=15).stdout
+    rows = [row for row in _device_rows(listing) if row[0] == serial]
+    if len(rows) != 1 or rows[0][1:2] != ["device"] or not _is_emulator_row(rows[0]):
+        raise CaptureError(
+            f"{fixture} reboots only a ready emulator listed once as {serial}; "
+            f"`adb devices -l` lists: {[' '.join(row) for row in rows]}"
+        )
+    transports = [part.split(":", 1)[1] for part in rows[0][2:] if part.startswith("transport_id:")]
+    if len(transports) != 1 or not transports[0].isdigit():
+        raise CaptureError(f"`adb devices -l` lists no single transport id for {serial}")
+    return transports[0]
+
+
+def _reboot_transport(transport: str) -> None:
+    """``adb -t <transport> reboot``: the emulator listed on it, and no other device."""
+    try:
+        result = subprocess.run(
+            ["adb", "-t", transport, "reboot"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise CaptureError("adb reboot timed out after 60s") from exc
+    if result.returncode != 0:
+        said = (result.stdout + result.stderr).strip()
+        raise CaptureError(f"adb -t {transport} reboot exited {result.returncode}: {said!r}")
+
+
 def _offline_window(_scratch: Path, serial: str, extra: dict) -> Capture:
     """``adb devices -l`` (host-wide, no serial) while the target reads ``offline``.
 
@@ -4351,8 +4480,9 @@ def _offline_window(_scratch: Path, serial: str, extra: dict) -> Capture:
     waited for (``wait-for-device``, then ``sys.boot_completed``) before the
     capture is returned, so a run never ends with the device down.
     """
-    if not serial or not _EMULATOR_SERIAL_RE.fullmatch(serial):
-        raise CaptureError(f"adb_devices_offline reboots its target; {serial!r} is no emulator")
+    # Checked as one ready emulator row first; rebooted by its serial, as the
+    # manifest's command says, with nothing between the check and the reboot.
+    _the_emulator_s_transport(serial, "adb_devices_offline")
     rebooted = _run(["reboot"], serial, timeout=60)
     if rebooted.returncode != 0:
         raise CaptureError(f"adb reboot exited {rebooted.returncode}: {rebooted.text.strip()!r}")
@@ -7840,6 +7970,49 @@ FIXTURES: list[Fixture] = [
             "rather than the prefix; recorded so that stays a measured fact "
             "rather than a comment."
         ),
+    ),
+    Fixture(
+        name="adb_shell_transport_not_found",
+        args=[],
+        command="adb -t <an id no device holds> shell getprop ro.build.version.sdk",
+        capture_with=_unknown_transport("shell", "getprop", "ro.build.version.sdk"),
+        description=(
+            "What `adb -t <id> shell` says when no device holds that transport id -- the "
+            "answer every call of a run bound to a device's transport gets once the device "
+            "rebooted (an emulator) or was replaced on its serial: `adb: no device with "
+            "transport id '<id>'`, exit 1. It says neither 'not found' nor 'no devices', so "
+            "adb_exec._classify needs its own match for it. Host adb only. Manifest: "
+            "`transport_id`."
+        ),
+    ),
+    Fixture(
+        name="adb_transport_not_found",
+        args=[],
+        command="adb -t <an id no device holds> get-state",
+        capture_with=_unknown_transport("get-state"),
+        description=(
+            "The same refusal from `get-state`, prefixed 'error:' where `shell` says 'adb:', "
+            "as for an unknown serial (adb_device_not_found, adb_shell_device_not_found). "
+            "Host adb only. Manifest: `transport_id`."
+        ),
+    ),
+    Fixture(
+        name="adb_shell_lost_mid_command",
+        emulator_only=True,
+        args=[],
+        command=(
+            "adb -t <the emulator's transport id> shell sleep 40, with adb -t <that id> reboot "
+            "4 s in; adb -s <emulator> wait-for-device; poll getprop sys.boot_completed until 1"
+        ),
+        description=(
+            "What a call bound to a device's transport answers when the device goes away while "
+            "the command runs: the emulator is rebooted under a running `adb -t <id> shell sleep "
+            "40`. Exit 255 with nothing on either stream: no device error is named, so a call "
+            "that loses its device this way reads as the remote command's own failure (the "
+            "gap references/known-gaps.md states). Manifest: `transport_id`."
+        ),
+        capture_with=_lost_mid_command,
+        teardown_verify=_rebooted_back,
     ),
     Fixture(
         name="adb_more_than_one_device",

@@ -91,6 +91,13 @@ def _serial() -> str:
     return row[0]
 
 
+def _bound() -> list[str]:
+    """How a call names the recorded single device: by the transport it is listed on."""
+    (row,) = [line.split() for line in API35.lines("adb_devices_single")[1:] if line.strip()]
+    (transport,) = [part.split(":", 1)[1] for part in row if part.startswith("transport_id:")]
+    return ["-t", transport]
+
+
 @pytest.fixture
 def toolchain(tmp_path) -> FakeToolchain:
     chain = FakeToolchain(tmp_path / "toolchain")
@@ -229,6 +236,12 @@ def _answer(result) -> dict:
     return json.loads(result.stdout)
 
 
+def _tools_in_order(toolchain: FakeToolchain) -> list[tuple[str, list[str]]]:
+    """Every stub call as ``(tool, argv)``, in the order made: the log's own lines."""
+    lines = toolchain.log.read_text(encoding="utf-8").splitlines()
+    return [(entry[0], entry[1:]) for entry in map(json.loads, filter(str.strip, lines))]
+
+
 def _calls(toolchain: FakeToolchain, *tokens: str) -> list[list[str]]:
     return [call for call in toolchain.calls("adb") if all(t in call for t in tokens)]
 
@@ -267,7 +280,7 @@ def test_a_clean_launch_is_exit_0_and_says_what_it_did_not_assess(toolchain, tmp
     assert answer["target"] == {"user": 0, "uid": _uid(entry), "reason": None}
     apk = project / "app" / "build" / "outputs" / "apk" / "debug" / "app-debug.apk"
     assert answer["apk"]["apk"] == str(apk)
-    assert _calls(toolchain, "install") == [["-s", _serial(), "install", "-r", "-t", str(apk)]]
+    assert _calls(toolchain, "install") == [[*_bound(), "install", "-r", "-t", str(apk)]]
     (gradle,) = toolchain.calls("gradlew")
     assert {":app:assembleDebug", ":app:properties"} <= set(gradle), gradle
     # The window opens on the buffer before `am start` is sent, not after.
@@ -454,7 +467,8 @@ def test_usage_errors_are_exit_2_before_anything_runs_or_is_made(toolchain, tmp_
 
 
 def test_a_serial_with_run_is_the_device_every_call_goes_to(toolchain, tmp_path):
-    """Two emulators listed (recorded); the one named is the one every device call names."""
+    """Two emulators listed (recorded); the one named is the one every device call goes to,
+    by the transport it was listed on."""
     project = _project(toolchain, tmp_path)
     listing = API35.lines("adb_devices_multiple")
     named = listing[2].split()[0]
@@ -466,8 +480,13 @@ def test_a_serial_with_run_is_the_device_every_call_goes_to(toolchain, tmp_path)
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert _answer(result)["serial"] == named
+    (transport,) = re.findall(
+        rf"^{re.escape(named)}\s.*\btransport_id:(\d+)", "\n".join(listing), re.M
+    )
     device_calls = [call for call in toolchain.calls("adb") if "devices" not in call]
-    assert device_calls and all(call[:2] == ["-s", named] for call in device_calls), device_calls
+    assert device_calls and all(
+        call[:2] == ["-t", transport] for call in device_calls
+    ), device_calls
 
 
 # --- each stage's failure, from recorded results ------------------------------------
@@ -556,6 +575,147 @@ def test_a_launch_android_refused_with_no_crash_is_stage_launch(toolchain, tmp_p
     assert answer["launch"]["error"]
 
 
+@pytest.mark.parametrize("json_mode", [True, False], ids=["json", "text"])
+def test_a_launch_that_ended_as_a_lost_shell_is_not_said_refused(toolchain, tmp_path, json_mode):
+    """`am start` ends 255 saying nothing, as adb ends a shell whose device went away
+    (recorded): stage launch, exit 1, and whether Android accepted it is not known."""
+    profile = "emulator-api35"
+    records = _opening(_profile(profile).data(f"{CLEAN[1]}.bin"))
+    lost = Rule(
+        ("am", "start"),
+        stdout=API35.text("adb_shell_lost_mid_command"),
+        exit=_entry("emulator-api35", "adb_shell_lost_mid_command")["exit_status"],
+    )
+    project = _project(toolchain, tmp_path)
+    _device(toolchain, profile, *CLEAN, replace={"launch": lost}, records=records)
+
+    result = _run(toolchain, project, json_mode=json_mode)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    if json_mode:
+        answer = _answer(result)
+        assert (answer["stage"], answer["verdict"]) == ("launch", "unknown")
+        launch = answer["launch"]
+        assert launch["accepted"] is None and launch["timed_out"] is False
+        assert launch["output"]["returncode"] == 255
+    else:
+        (line,) = result.stdout.splitlines()
+        assert line.startswith("Run: FAILED at launch on "), line
+        assert "exit 255" in line and "whether Android accepted the launch is not known" in line
+
+
+@pytest.mark.parametrize("json_mode", [True, False], ids=["json", "text"])
+def test_a_launch_android_accepted_before_its_device_went_away_is_not_said_refused(
+    toolchain, tmp_path, json_mode
+):
+    """The clean run's own `Status: ok` answer, ending 255 as adb ends a shell whose device
+    went away (both recorded): Android accepted it and the call failed. Stage launch."""
+    profile = "emulator-api35"
+    records = _opening(_profile(profile).data(f"{CLEAN[1]}.bin"))
+    said = API35.text(CLEAN[0])
+    assert "Status: ok" in said
+    ok = Rule(
+        ("am", "start"),
+        stdout=said,
+        exit=_entry(profile, "adb_shell_lost_mid_command")["exit_status"],
+    )
+    project = _project(toolchain, tmp_path)
+    _device(toolchain, profile, *CLEAN, replace={"launch": ok}, records=records)
+
+    result = _run(toolchain, project, json_mode=json_mode)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    if json_mode:
+        answer = _answer(result)
+        assert answer["stage"] == "launch"
+        launch = answer["launch"]
+        assert (launch["accepted"], launch["status"]) == (True, "ok")
+        assert launch["output"]["returncode"] == 255
+    else:
+        (line,) = result.stdout.splitlines()
+        assert line.startswith("Run: FAILED at launch on "), line
+        assert "Android accepted the launch" in line and "exit 255" in line, line
+
+
+@pytest.mark.parametrize(
+    ("launch", "said"),
+    [
+        ("adb_shell_lost_mid_command", "whether Android accepted the launch is not known"),
+        (CLEAN[0], "Android accepted the launch (Status: ok), but `am start` ended exit 255"),
+    ],
+    ids=["no-answer", "status-ok"],
+)
+def test_a_device_gone_after_a_launch_that_failed_says_how_the_launch_ended(
+    toolchain, tmp_path, launch, said
+):
+    """`am start` ends 255 (saying nothing, or after `Status: ok`), then the window's next
+    read finds the transport gone (all recorded): exit 3, and the text says what was known
+    of the launch, as the JSON does."""
+    profile = "emulator-api35"
+    records = _profile(profile).data(CLEAN[1] + ".bin")
+    ended = Rule(
+        ("am", "start"),
+        stdout=API35.text(launch),
+        exit=_entry(profile, "adb_shell_lost_mid_command")["exit_status"],
+    )
+    window = (
+        Rule(("logcat", "-d", "-T"), buffered=_opening(records), once=True),
+        Rule(
+            ("logcat", "-d", "-T"),
+            stderr=API35.text("adb_shell_transport_not_found"),
+            exit=_entry(profile, "adb_shell_transport_not_found")["exit_status"],
+        ),
+    )
+    project = _project(toolchain, tmp_path)
+    _device(toolchain, profile, *CLEAN, replace={"launch": ended}, boot=window)
+
+    result = _run(toolchain, project, json_mode=False)
+
+    assert result.returncode == 3, result.stdout + result.stderr
+    assert said in result.stderr, result.stderr
+
+
+def test_a_crash_beside_a_launch_with_no_known_answer_says_so(toolchain, tmp_path):
+    lost = Rule(
+        ("am", "start"),
+        stdout=API35.text("adb_shell_lost_mid_command"),
+        exit=_entry("emulator-api35", "adb_shell_lost_mid_command")["exit_status"],
+    )
+    project = _project(toolchain, tmp_path)
+    _device(toolchain, "emulator-api35", *CRASH, replace={"launch": lost})
+
+    result = _run(toolchain, project, "--activity", CRASH_ACTIVITY, json_mode=False)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    first = result.stdout.splitlines()[0]
+    assert first.startswith("Run: CRASHED at observe"), first
+    assert "whether Android accepted the launch is not known" in first, first
+    assert "not accepted" not in first, first
+
+
+def test_a_crash_beside_a_launch_accepted_before_its_device_went_away_says_both(
+    toolchain, tmp_path
+):
+    """The crash window's own `Status: ok` answer, ending 255 as adb ends a shell whose
+    device went away (both recorded): the crash, and the launch's failed call."""
+    said = API35.text(CRASH[0])
+    assert "Status: ok" in said
+    ok = Rule(
+        ("am", "start"),
+        stdout=said,
+        exit=_entry("emulator-api35", "adb_shell_lost_mid_command")["exit_status"],
+    )
+    project = _project(toolchain, tmp_path)
+    _device(toolchain, "emulator-api35", *CRASH, replace={"launch": ok})
+
+    result = _run(toolchain, project, "--activity", CRASH_ACTIVITY, json_mode=False)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    first = result.stdout.splitlines()[0]
+    assert first.startswith("Run: CRASHED at observe"), first
+    assert "Android accepted the launch (Status: ok), but `am start` ended exit 255" in first
+
+
 def test_a_crash_beside_a_failed_launch_keeps_both(toolchain, tmp_path):
     """The crash window, with `am start`'s answer for a missing class: both are kept."""
     missing = Rule(
@@ -579,9 +739,11 @@ def test_another_boot_at_the_close_is_unknown(toolchain, tmp_path):
     other = _profile("emulator-api33").text("boot_id")
     assert other != API35.text("boot_id")
     project = _project(toolchain, tmp_path)
-    opened = Rule(("cat", dump_read.BOOT_ID_PATH), stdout=API35.text("boot_id"), once=True)
+    same = Rule(("cat", dump_read.BOOT_ID_PATH), stdout=API35.text("boot_id"), once=True)
     closed = Rule(("cat", dump_read.BOOT_ID_PATH), stdout=other, once=True)
-    _device(toolchain, "emulator-api35", *CLEAN, boot=(opened, closed))
+    # Chosen before Gradle, again before the install, at the window's open; then the close.
+    # Chosen, the install, the window's open, the launch, then the close.
+    _device(toolchain, "emulator-api35", *CLEAN, boot=(same, same, same, same, closed))
 
     result = _run(toolchain, project)
 
@@ -589,6 +751,102 @@ def test_another_boot_at_the_close_is_unknown(toolchain, tmp_path):
     answer = _answer(result)
     assert (answer["stage"], answer["verdict"]) == ("observe", "unknown")
     assert [r["code"] for r in answer["observation"]["reasons"]] == ["rebooted"]
+
+
+def test_another_device_on_the_serial_after_the_build_is_not_installed_on(toolchain, tmp_path):
+    """The emulator chosen closed during the build and another took its serial: exit 3.
+
+    Its boot id is read before Gradle starts and again before the install;
+    the other profile's recording stands for the emulator that replaced it.
+    """
+    other = _profile("emulator-api33").text("boot_id")
+    project = _project(toolchain, tmp_path)
+    chosen = Rule(("cat", dump_read.BOOT_ID_PATH), stdout=API35.text("boot_id"), once=True)
+    replaced = Rule(("cat", dump_read.BOOT_ID_PATH), stdout=other, once=True)
+    _device(toolchain, "emulator-api35", *CLEAN, boot=(chosen, replaced))
+
+    result = _run(toolchain, project)
+
+    assert result.returncode == 3, result.stdout + result.stderr
+    answer = _answer(result)
+    assert answer["stage"] == "install"
+    assert "another boot" in json.dumps(answer)
+    assert _calls(toolchain, "install") == []
+    assert _calls(toolchain, "am", "start") == []
+    tools = _tools_in_order(toolchain)
+    boots = [n for n, (tool, argv) in enumerate(tools) if dump_read.BOOT_ID_PATH in argv]
+    gradle = [n for n, (tool, _) in enumerate(tools) if tool == "gradlew"]
+    assert len(boots) == 2 and gradle and boots[0] < gradle[0] < boots[1]
+
+
+def test_every_call_of_a_run_on_the_device_goes_by_its_transport(toolchain, tmp_path):
+    """A device that reconnects, reboots or is replaced on the serial gets another transport
+    id, so a call bound to the first one is answered by no device."""
+    (transport,) = re.findall(r"\btransport_id:(\d+)", API35.text("adb_devices_single"))
+    project = _project(toolchain, tmp_path)
+    _device(toolchain, "emulator-api35", *CLEAN)
+
+    result = _run(toolchain, project)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    on_device = [argv for tool, argv in _tools_in_order(toolchain) if tool == "adb"]
+    on_device = [argv for argv in on_device if argv[:1] != ["devices"]]
+    assert on_device and all(argv[:2] == ["-t", transport] for argv in on_device), on_device
+
+
+def test_a_device_gone_before_the_build_is_exit_3_and_nothing_is_built(toolchain, tmp_path):
+    project = _project(toolchain, tmp_path)
+    gone = Rule(
+        ("cat", dump_read.BOOT_ID_PATH),
+        stderr=API35.text("adb_shell_device_not_found"),
+        exit=1,
+    )
+    _device(toolchain, "emulator-api35", *CLEAN, boot=(gone,))
+
+    result = _run(toolchain, project)
+
+    assert result.returncode == 3, result.stdout + result.stderr
+    assert not toolchain.calls("gradlew")
+
+
+def test_a_boot_that_changed_by_the_window_s_open_is_not_launched(monkeypatch):
+    """Between the install and the launch: the observer's own read at its open is checked too."""
+    ops = _Ops("emulator-api35", *CLEAN, boots=["another boot id", "another boot id"])
+
+    record = _in_process(monkeypatch, ops)
+
+    assert run_mod.decide(record) == ("observe", 3)
+    assert not record.launch_sent
+
+
+def test_a_boot_that_changed_is_said_before_system_server_is_asked(monkeypatch):
+    """A replacement whose system_server cannot be read is still another device: exit 3."""
+    ops = _Ops("emulator-api35", *CLEAN, boots=["another boot id"], server_unread=True)
+
+    record = _in_process(monkeypatch, ops)
+
+    assert run_mod.decide(record) == ("observe", 3)
+    assert record.window_refused is None and not record.launch_sent
+
+
+def test_a_boot_that_changed_after_the_window_opened_is_not_launched(monkeypatch):
+    """The serial is read again right before ``am start -S``: a swap since the open is seen."""
+    ops = _Ops("emulator-api35", *CLEAN, launch_boot="another boot id")
+
+    record = _in_process(monkeypatch, ops)
+
+    assert run_mod.decide(record) == ("launch", 3)
+    assert not record.launch_sent and record.launch is None
+    assert ops.device_boot_reads == 2
+
+
+def test_a_boot_that_changed_before_the_install_is_not_installed_on(monkeypatch):
+    ops = _Ops("emulator-api35", *CLEAN, install_boot="another boot id")
+
+    record = _in_process(monkeypatch, ops)
+
+    assert run_mod.decide(record) == ("install", 3)
+    assert record.install is None and not record.launch_sent
 
 
 # --- the record kept: the cache --------------------------------------------------
@@ -706,8 +964,15 @@ class _Ops:
         open_refused: Exception | None = None,
         read_refused: Exception | None = None,
         boots: list | None = None,
+        install_boot: str = "boot",
+        launch_boot: str = "boot",
+        server_unread: bool = False,
     ):
         self.profile, self.window = profile, window
+        self.install_boot = install_boot
+        self.launch_boot = launch_boot
+        self.device_boot_reads = 0
+        self.server_unread = server_unread
         self.entry = _entry(profile, window)
         self.recorded = _profile(profile)
         self.launch_name = launch
@@ -727,6 +992,12 @@ class _Ops:
             error = adb_exec.classify_device_error(said, _serial())
             assert error is not None
             raise error
+
+    def boot_id(self, serial):
+        """The boot read before the install, then before the launch; the window's own
+        reads are the observer's."""
+        self.device_boot_reads += 1
+        return self.install_boot if self.device_boot_reads == 1 else self.launch_boot
 
     def install(self, serial, apk, **_):
         self._gone("install")
@@ -764,6 +1035,8 @@ class _Ops:
         if self.read_refused is not None:
             script.append(self.read_refused)
         boots = {} if self.boots is None else {"boots": self.boots}
+        if self.server_unread:
+            boots["system_server_pid"] = lambda serial, **_: None
         if self.open_refused is not None:
             refused = dump_read.ReadRefusedError("the boot could not be read", "retry")
             refused.__cause__ = self.open_refused
@@ -780,6 +1053,7 @@ def _in_process(monkeypatch, ops: _Ops, *, activity: str | None = None, seconds:
     monkeypatch.setattr(adb_exec, "_attached_serials", lambda: [])
     runner = _FakeRunner()
     device = run_mod.Device(
+        boot_id=ops.boot_id,
         install=ops.install,
         target_user=ops.target_user,
         resolve_launcher=ops.resolve_launcher,
@@ -788,7 +1062,13 @@ def _in_process(monkeypatch, ops: _Ops, *, activity: str | None = None, seconds:
         clock=ops.now,
     )
     return run_mod.run_app(
-        runner, _serial(), clean=False, activity=activity, observe=seconds, device=device
+        runner,
+        _serial(),
+        boot="boot",  # what the observer's own reads answer (test_crash_observer._observer)
+        clean=False,
+        activity=activity,
+        observe=seconds,
+        device=device,
     )
 
 
@@ -998,15 +1278,85 @@ def test_a_launch_lost_after_it_was_sent_says_it_was_attempted(monkeypatch):
     assert run_mod.answer(record, error_cap=50)["launch"]["attempted"] is True
 
 
-def _main(monkeypatch, tmp_path, record, *argv):
-    """build_and_test.main over a run ``record`` made in process; HOME is ``tmp_path``."""
+def _main(monkeypatch, tmp_path, record, *argv, choose=None, home=True, lookups=0):
+    """build_and_test.main over a run ``record`` made in process; HOME is ``tmp_path``.
+
+    ``home=False``: HOME unset, and the account lookup for the uid answers ``tmp_path`` for
+    its first ``lookups`` calls, then finds no entry -- with 0, there is no home at all, as
+    for a container's arbitrary uid.
+    """
+    import pwd
+
     import build_and_test
 
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setattr(build_and_test, "resolve_run_device", lambda serial: record.serial)
+    if home:
+        monkeypatch.setenv("HOME", str(tmp_path))
+    else:
+        monkeypatch.delenv("HOME", raising=False)
+        left = [lookups]
+
+        def lookup(uid):
+            if left[0] <= 0:
+                raise KeyError(f"getpwuid(): uid not found: {uid}")
+            left[0] -= 1
+            # Made here, not read from the host: a host whose uid has no entry runs this too.
+            return pwd.struct_passwd(("tester", "x", uid, 0, "", str(tmp_path), "/bin/sh"))
+
+        monkeypatch.setattr(pwd, "getpwuid", lookup)
+    monkeypatch.setattr(
+        build_and_test, "resolve_run_device", choose or (lambda serial: record.serial)
+    )
+    monkeypatch.setattr(build_and_test.app_run, "chosen_boot", lambda serial: "boot")
     monkeypatch.setattr(build_and_test, "BuildRunner", lambda *a, **k: _FakeRunner())
     monkeypatch.setattr(build_and_test.app_run, "run_app", lambda *a, **k: record)
     return build_and_test.main(["--project", str(tmp_path), "--run", *argv])
+
+
+@pytest.mark.parametrize(
+    ("window", "lost", "status", "stage"),
+    [(CLEAN, None, 0, None), (CRASH, None, 1, "observe"), (CRASH, "observe", 3, "observe")],
+    ids=["clean", "crashed", "lost-after-a-crash"],
+)
+def test_a_run_with_no_home_to_cache_under_keeps_its_answer(
+    monkeypatch, tmp_path, capsys, window, lost, status, stage
+):
+    """With no home, ``~`` names no directory and ``Path.expanduser`` raises RuntimeError, not
+    the OSError of a save that failed. The run is over by then: its verdict and exit status
+    stand, with no id and the reason said."""
+    from common.cache_utils import default_cache_dir
+
+    activity = CRASH_ACTIVITY if window == CRASH else None
+    ops = _Ops("emulator-api35", *window, **({"lost": lost} if lost else {}))
+    record = _in_process(monkeypatch, ops, activity=activity)
+    argv = [*(["--activity", activity] if activity else []), "--json"]
+
+    try:
+        got = _main(monkeypatch, tmp_path, record, *argv, home=False)
+    except cli.Failure as failure:
+        got, answer = cli.exit_code_for(failure), failure.details
+    else:
+        answer = json.loads(capsys.readouterr().out)
+    with pytest.raises(RuntimeError):
+        default_cache_dir()  # what the run met: no home here
+
+    assert (got, answer["stage"]) == (status, stage), answer
+    assert answer["build_id"] is None and "home directory" in answer["cache_error"], answer
+    crashes = len(record.crashes)
+    assert crashes == (1 if window == CRASH else 0)
+    assert len(answer["errors"]) >= crashes  # a crash read is kept in the answer
+
+
+def test_a_run_s_save_resolves_its_cache_directory_once(monkeypatch, tmp_path, capsys):
+    """The save resolves ``~`` once and caches there. Asked a second time, a lookup that
+    stopped answering lost a run the first answer had a place for."""
+    record = _in_process(monkeypatch, _Ops("emulator-api35", *CLEAN))
+
+    status = _main(monkeypatch, tmp_path, record, "--json", home=False, lookups=1)
+
+    answer = json.loads(capsys.readouterr().out)
+    assert (status, answer["cache_error"]) == (0, None), answer
+    assert answer["build_id"], answer
+    assert (tmp_path / ".android-emulator-skill" / "cache").is_dir()
 
 
 def test_a_device_lost_after_a_crash_still_gives_the_command_that_opens_it(
@@ -1025,6 +1375,23 @@ def test_a_device_lost_after_a_crash_still_gives_the_command_that_opens_it(
         "--get-errors",
         build_id,
     ]
+
+
+def test_the_transport_a_run_was_bound_to_is_not_kept_after_it(monkeypatch, tmp_path, capsys):
+    """A caller that runs the script in its own process keeps no binding, even when the
+    run ends in a refusal: the next call for the serial names the serial again."""
+    from common import adb_exec
+
+    record = _in_process(monkeypatch, _Ops("emulator-api35", *CRASH, lost="observe"))
+
+    def chosen(serial):
+        adb_exec.bind_transport(record.serial, "7")
+        return record.serial
+
+    with pytest.raises(cli.Failure):
+        _main(monkeypatch, tmp_path, record, "--activity", CRASH_ACTIVITY, choose=chosen)
+
+    assert adb_exec.target_args(record.serial) == ["-s", record.serial]
 
 
 @pytest.mark.parametrize("window", [CLEAN, CRASH])
