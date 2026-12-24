@@ -245,6 +245,20 @@ jobs:
               echo "None observed in attempt ${decided}: the run test did not run"
               echo "or did not reach an assertion."
             fi
+            echo ""
+            echo "### Process death (lifecycle --process-death)"
+            echo ""
+            # Written by tests/test_lifecycle_live.py: the scaffold's state screen
+            # filled in, its process killed in the background and brought back.
+            outcomes="emulator-lane-outcomes/attempt-${decided}/lifecycle.md"
+            if [[ -s "${outcomes}" ]]; then
+              echo "Observed live in attempt ${decided}:"
+              echo ""
+              cat "${outcomes}"
+            else
+              echo "None observed in attempt ${decided}: the process-death test did not run"
+              echo "or did not reach an assertion."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
           exit "${verdict}"
 

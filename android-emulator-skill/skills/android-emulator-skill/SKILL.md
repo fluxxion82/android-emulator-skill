@@ -84,11 +84,11 @@ python3 "$SKILL_DIR/scripts/build_and_test.py" --get-errors build-20251028-14305
 Each entry: what the script is for, one command to start from, its flags, and a link to
 its detail (modes, output, failures). Read the detail file before a mode you have not used.
 
-### Implemented (33 scripts)
+### Implemented (34 scripts)
 
-#### Core Utilities (18 modules in `common/`)
+#### Core Utilities (20 modules in `common/`)
 
-Shared by the scripts and not run directly: `adb_exec`, `anr_pipeline`, `anr_sessions`, `app_ops`, `batch`, `cache_utils`, `cli`, `crash_observer`, `device_utils`, `dump_read`, `emu_console`, `env_config`, `hierarchy`, `log_lifecycle`, `logcat`, `run_as`, `screenshot_utils`, `sdk_tools`.
+Shared by the scripts and not run directly: `activity_state`, `adb_exec`, `anr_pipeline`, `anr_sessions`, `app_ops`, `batch`, `cache_utils`, `cli`, `crash_observer`, `device_utils`, `dump_read`, `emu_console`, `env_config`, `hierarchy`, `log_lifecycle`, `logcat`, `run_as`, `screen_diff`, `screenshot_utils`, `sdk_tools`.
 
 #### App Management (1 script)
 
@@ -171,7 +171,7 @@ Shared by the scripts and not run directly: `adb_exec`, `anr_pipeline`, `anr_ses
     - Options: `--type`, `--delay`, `--key`, `--count`, `--keys`, `--button`, `--clear`, `--hide-keyboard`, `--dismiss`, `--serial`/`-s`, `--json`
     - Detail: [references/keyboard.md](references/keyboard.md)
 
-#### Testing & Analysis (4 scripts)
+#### Testing & Analysis (5 scripts)
 
 13. **accessibility_audit.py** - Audit the current screen: unlabelled controls, small touch targets, missing hints.
     - Run: `python3 "$SKILL_DIR/scripts/accessibility_audit.py"`
@@ -197,21 +197,27 @@ Shared by the scripts and not run directly: `adb_exec`, `anr_pipeline`, `anr_ses
     - Options: `--package`, `--output`, `--serial`, `--logs`, `--no-logs`, `--log-lines`, `--screenshot-size`, `--json`, `--verbose`
     - Detail: [references/app_state_capture.md](references/app_state_capture.md)
 
+17. **lifecycle.py** - Send the app in front home, kill its process as Android would, bring it back, and report what changed.
+    - Run: `python3 "$SKILL_DIR/scripts/lifecycle.py" --process-death com.example.app`
+    - The pids, the activity that came back, each control that changed; not a verdict on the app's state. Watches the default-named process.
+    - Options: `--process-death`, `--serial`, `--verbose`, `--json`
+    - Detail: [references/lifecycle.md](references/lifecycle.md)
+
 #### Advanced Testing & Permissions (3 scripts)
 
-17. **privacy_manager.py** - Grant, revoke or list an app's runtime permissions.
+18. **privacy_manager.py** - Grant, revoke or list an app's runtime permissions.
     - Run: `python3 "$SKILL_DIR/scripts/privacy_manager.py" --package com.example.app --grant camera,location`
     - `--list-permissions` names the permissions it knows.
     - Options: `--grant`, `--revoke`, `--reset`, `--list`, `--package`, `--user`, `--serial`, `--list-permissions`, `--json`, `--verbose`
     - Detail: [references/privacy_manager.md](references/privacy_manager.md)
 
-18. **status_bar.py** - Set what the status bar draws (battery, signal, clock) for stable screenshots.
+19. **status_bar.py** - Set what the status bar draws (battery, signal, clock) for stable screenshots.
     - Run: `python3 "$SKILL_DIR/scripts/status_bar.py" --preset clean`
     - SystemUI demo mode: it changes what is drawn, not what the app reads. `--reset` ends it.
     - Options: `--preset`, `--battery`, `--charging`, `--wifi`, `--wifi-level N`, `--mobile`, `--mobile-level N`, `--mobile-type TYPE`, `--time`, `--reset`, `--serial`, `--json`, `--verbose`
     - Detail: [references/status_bar.md](references/status_bar.md)
 
-19. **push_notification.py** - Post a notification into the shade as the shell, and read back what any package has posted.
+20. **push_notification.py** - Post a notification into the shade as the shell, and read back what any package has posted.
     - Run: `python3 "$SKILL_DIR/scripts/push_notification.py" --post --tag "Title" --text "Body"`
     - It cannot deliver into an app's own FCM handler; no adb path does.
     - Options: `--post`, `--list`, `--grant-permission`, `--revoke-permission`, `--tag`, `--text`, `--no-verify`, `--expect-package`, `--package`, `--serial`, `--json`, `--verbose`
@@ -219,82 +225,82 @@ Shared by the scripts and not run directly: `adb_exec`, `anr_pipeline`, `anr_ses
 
 #### Discovery & Device State (14 scripts)
 
-20. **android_health_check.sh** - Check the environment before anything else: SDK tools, JDK 17 or newer, Python, devices, AVDs.
+21. **android_health_check.sh** - Check the environment before anything else: SDK tools, JDK 17 or newer, Python, devices, AVDs.
     - Run: `bash "$SKILL_DIR/scripts/android_health_check.sh" --json`
     - Exits 1 naming what to fix.
     - Options: `--json`, `--help`
     - Detail: [references/android_health_check.md](references/android_health_check.md)
 
-21. **device_list.py** - List attached devices and defined AVDs.
+22. **device_list.py** - List attached devices and defined AVDs.
     - Run: `python3 "$SKILL_DIR/scripts/device_list.py"`
     - Options: `--get-details`, `--device-type`/`--name`, `--json`
     - Detail: [references/device_list.md](references/device_list.md)
 
-22. **emulator_selector.py** - Suggest which AVD to use, list them, or boot one.
+23. **emulator_selector.py** - Suggest which AVD to use, list them, or boot one.
     - Run: `python3 "$SKILL_DIR/scripts/emulator_selector.py" --suggest`
     - Options: `--suggest`, `--list`, `--boot NAME`, `--headless`, `--count`, `--json`, `--verbose`
     - Detail: [references/emulator_selector.md](references/emulator_selector.md)
 
-23. **localization_audit.py** - Audit `strings.xml`: keys missing per locale, placeholder and plural mismatches.
+24. **localization_audit.py** - Audit `strings.xml`: keys missing per locale, placeholder and plural mismatches.
     - Run: `python3 "$SKILL_DIR/scripts/localization_audit.py" --res app/src/main/res`
     - Reads files; no device. `--strict` exits 2 on findings.
     - Options: `--res DIR`, `--source DIR`, `--locale CODE`, `--strict`, `--json`, `--verbose`
     - Detail: [references/localization_audit.md](references/localization_audit.md)
 
-24. **appearance.py** - Switch dark or light theme and the font scale.
+25. **appearance.py** - Switch dark or light theme and the font scale.
     - Run: `python3 "$SKILL_DIR/scripts/appearance.py" --theme dark`
     - `--reset` restores the defaults.
     - Options: `--theme {light,dark}`, `--text-size {small,default,large,xl}`, `--font-scale`, `--locale`, `--reset`, `--serial`, `--json`, `--verbose`
     - Detail: [references/appearance.md](references/appearance.md)
 
-25. **location.py** - Set an emulator's GPS position: coordinates, a city preset, or a GPX route. Emulator only.
+26. **location.py** - Set an emulator's GPS position: coordinates, a city preset, or a GPX route. Emulator only.
     - Run: `python3 "$SKILL_DIR/scripts/location.py" --city london`
     - Options: `--lat`/`--lng`, `--city`, `--gpx FILE`, `--interval`/`--speed`, `--clear`, `--list-cities`, `--serial`, `--json`, `--verbose`
     - Detail: [references/location.md](references/location.md)
 
-26. **container.py** - Inspect a debuggable app's files: list, read, shared preferences, databases, export.
+27. **container.py** - Inspect a debuggable app's files: list, read, shared preferences, databases, export.
     - Run: `python3 "$SKILL_DIR/scripts/container.py" --package com.example.app --ls`
     - Debuggable builds only (`run-as`); a release build is refused by name.
     - Options: `--package` (all but `--get-cached`), `--ls [SUBPATH]`, `--cat FILE`, `--shared-prefs [NAME]`, `--databases [NAME]`, `--export DIR`, `--get-cached ID`, `--serial`, `--json`, `--verbose`
     - Detail: [references/container.md](references/container.md)
 
-27. **model_inspector.py** - Inspect persistence: Room entities in source, Room's exported schema, or a live app's SQLite schema.
+28. **model_inspector.py** - Inspect persistence: Room entities in source, Room's exported schema, or a live app's SQLite schema.
     - Run: `python3 "$SKILL_DIR/scripts/model_inspector.py" --source app/src/main/java`
     - `--package` reads a live, debuggable app; the other two read files.
     - Options: `--source DIR`, `--schema PATH`, `--show-versions`, `--raw NAME`, `--package`, `--db NAME`, `--serial`, `--json`, `--verbose`
     - Detail: [references/model_inspector.md](references/model_inspector.md)
 
-28. **anr_watcher.py** - Find ANRs and jank in logcat: a window of history, a live watch, or a session around a test.
+29. **anr_watcher.py** - Find ANRs and jank in logcat: a window of history, a live watch, or a session around a test.
     - Run: `python3 "$SKILL_DIR/scripts/anr_watcher.py" --since 5m`
     - Session: `--start` prints an id, `--stop ID` the summary. macOS and Linux only.
     - Options: `--watch`, `--since`, `--start`, `--stop`, `--get-details`, `--list-sessions`, `--clear-sessions`, `--diff`, `--package`, `--serial`, `--duration`, `--min-frames`, `--top`, `--all`, `--budget-tokens`, `--cluster`, `--raw`, `--older-than`, `--terse`, `--abandon`, `--json`
     - Detail: [references/anr_watcher.md](references/anr_watcher.md)
 
-29. **sms.py** - Deliver an inbound SMS to an emulator and confirm it arrived; extract a one-time code from the inbox.
+30. **sms.py** - Deliver an inbound SMS to an emulator and confirm it arrived; extract a one-time code from the inbox.
     - Run: `python3 "$SKILL_DIR/scripts/sms.py" --send --to 5551234567 --body "Your code is 123456"`
     - `--send` is emulator only.
     - Options: `--send --to NUM --body TEXT [--no-verify]`, `--list [--limit N]`, `--otp`, `--serial`, `--json`, `--verbose`
     - Detail: [references/sms.md](references/sms.md)
 
-30. **snapshot.py** - Save, load or delete an emulator snapshot: a state reset in about 2 s. Emulator only.
+31. **snapshot.py** - Save, load or delete an emulator snapshot: a state reset in about 2 s. Emulator only.
     - Run: `python3 "$SKILL_DIR/scripts/snapshot.py" --save clean-state`
     - A load that did not happen is reported as a failure.
     - Options: `--list`, `--save NAME`, `--load NAME`, `--delete NAME`, `--no-verify`, `--timeout`, `--serial`, `--json`, `--verbose`
     - Detail: [references/snapshot.md](references/snapshot.md)
 
-31. **crash_triage.py** - Read the crash buffer as structured crashes, grouped by fault.
+32. **crash_triage.py** - Read the crash buffer as structured crashes, grouped by fault.
     - Run: `python3 "$SKILL_DIR/scripts/crash_triage.py" --package com.example.app`
     - Exit 0 means triage ran, not that nothing crashed: read `crash_count`, or pass `--fail-on-crash`.
     - Options: `--package PKG`, `--clear`, `--fail-on-crash`, `--serial`, `--json`, `--verbose`
     - Detail: [references/crash_triage.md](references/crash_triage.md)
 
-32. **logs.py** - One entry point for reading logs: `tail` (`log_monitor.py`), `crashes` (`crash_triage.py`), `anr` (`anr_watcher.py`).
+33. **logs.py** - One entry point for reading logs: `tail` (`log_monitor.py`), `crashes` (`crash_triage.py`), `anr` (`anr_watcher.py`).
     - Run: `python3 "$SKILL_DIR/scripts/logs.py" crashes`
     - Everything after the verb goes to that script unchanged.
     - Options: `<verb> [verb options]`, `--json` (routing table), `--help`
     - Detail: [references/logs.md](references/logs.md)
 
-33. **avd.py** - One entry point for the emulator lifecycle: `list`, `pick`, `create`, `start`, `stop`, `reset`, `delete`.
+34. **avd.py** - One entry point for the emulator lifecycle: `list`, `pick`, `create`, `start`, `stop`, `reset`, `delete`.
     - Run: `python3 "$SKILL_DIR/scripts/avd.py" list`
     - Everything after the verb goes to that script unchanged, its confirmation flag included.
     - Options: `<verb> [verb options]`, `--json` (routing table), `--help`

@@ -39,11 +39,14 @@ export EMULATOR_LANE_INSTRUMENTED_REPORT="${OUTCOMES}/instrumented.md"
 # What tests/test_run_live.py observed (`build_and_test.py --run`: a clean
 # launch and a crash on launch), for the same summary.
 export EMULATOR_LANE_RUN_REPORT="${OUTCOMES}/run.md"
+# What tests/test_lifecycle_live.py observed (`lifecycle.py --process-death` on the
+# scaffold's state screen), for the same summary.
+export EMULATOR_LANE_LIFECYCLE_REPORT="${OUTCOMES}/lifecycle.md"
 
 cd "${REPO_ROOT}"
 mkdir -p "${DIAGNOSTICS}" "${OUTCOMES}"
 rm -f emulator-lane.log emulator-lane.summary "${EMULATOR_LANE_INSTRUMENTED_REPORT}"
-rm -f "${EMULATOR_LANE_RUN_REPORT}"
+rm -f "${EMULATOR_LANE_RUN_REPORT}" "${EMULATOR_LANE_LIFECYCLE_REPORT}"
 
 # The exit status goes to a file on every exit, so the workflow retries on what
 # this script decided rather than on the runner action's pass/fail. On failure

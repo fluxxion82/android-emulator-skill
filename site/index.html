@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Android Emulator Skill — build, test and drive Android apps from a coding agent</title>
-<meta name="description" content="33 scripts wrapping adb, uiautomator, avdmanager and the Gradle wrapper, for a coding agent: UI navigation by name, emulator lifecycle, accessibility audits, log, crash and ANR triage. Installs as a plugin in Claude Code and Codex.">
+<meta name="description" content="34 scripts wrapping adb, uiautomator, avdmanager and the Gradle wrapper, for a coding agent: UI navigation by name, emulator lifecycle, accessibility audits, log, crash and ANR triage. Installs as a plugin in Claude Code and Codex.">
 <meta property="og:title" content="Android Emulator Skill for Claude Code and Codex">
-<meta property="og:description" content="33 scripts for building, testing and driving Android apps from a coding agent, built on adb and uiautomator.">
+<meta property="og:description" content="34 scripts for building, testing and driving Android apps from a coding agent, built on adb and uiautomator.">
 <meta property="og:type" content="website">
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="stylesheet" href="styles.css">
@@ -36,7 +36,7 @@
       <span class="tag tag-muted">macOS · Linux</span>
     </div>
     <h1>Build, test, and drive Android apps&nbsp;from a <em>coding agent</em>.</h1>
-    <p class="lede">A skill of 33 scripts wrapping <code>adb</code>, <code>uiautomator</code>, <code>avdmanager</code>, and the Gradle wrapper behind commands that find things on the screen by name and answer in a few lines. It installs as a plugin in Claude Code and Codex.</p>
+    <p class="lede">A skill of 34 scripts wrapping <code>adb</code>, <code>uiautomator</code>, <code>avdmanager</code>, and the Gradle wrapper behind commands that find things on the screen by name and answer in a few lines. It installs as a plugin in Claude Code and Codex.</p>
 
     <div class="cta-row">
       <a class="btn btn-primary" href="#install">Install</a>
@@ -46,12 +46,12 @@
     <div class="stats">
       <div class="stat">
         <div class="stat-num">/01</div>
-        <div class="stat-value">33</div>
+        <div class="stat-value">34</div>
         <div class="stat-label">Scripts</div>
       </div>
       <div class="stat">
         <div class="stat-num">/02</div>
-        <div class="stat-value">18</div>
+        <div class="stat-value">20</div>
         <div class="stat-label">Shared modules in common/</div>
       </div>
       <div class="stat">
@@ -100,7 +100,7 @@
   <div class="container">
     <div class="section-head">
       <span class="section-num">02 / CATALOG</span>
-      <h2 class="section-title">33 scripts. 8 categories.</h2>
+      <h2 class="section-title">34 scripts. 8 categories.</h2>
       <p class="section-sub">Every script supports <code>--help</code> and <code>--json</code>; those that drive a device auto-detect it unless you pass <code>--serial</code>.</p>
     </div>
 
@@ -168,6 +168,7 @@
           <li><code>visual_diff.py</code><span>Compare two screenshots (positional: baseline, current) and write a per-pixel diff overlay. <em>--output · --threshold</em></span></li>
           <li><code>test_recorder.py</code><span>Document a test run as a session: a screenshot and the UI hierarchy per step, then a report. <em>--start · --step · --stop · --list · --get-details · --serial · --size · --app-name</em></span></li>
           <li><code>app_state_capture.py</code><span>All-in-one debugging snapshot: screenshot, UI hierarchy, logs, app info. <em>--package · --output · --serial · --logs/--no-logs · --screenshot-size</em></span></li>
+          <li><code>lifecycle.py</code><span>Send the app in front home, kill its process as Android would, bring it back, and say which controls changed. <em>--process-death · --serial · --verbose</em></span></li>
         </ul>
       </div>
 
@@ -213,7 +214,7 @@
 
     </div>
 
-    <p class="catalog-note">18 shared modules in <code>common/</code> back the scripts above, among them <code>common/device_utils.py</code> (ADB command building &amp; device detection), <code>common/screenshot_utils.py</code> (capture &amp; resize), and <code>common/cache_utils.py</code> (progressive-disclosure cache). The Gradle build system lives in the <code>gradle/</code> subpackage.</p>
+    <p class="catalog-note">20 shared modules in <code>common/</code> back the scripts above, among them <code>common/device_utils.py</code> (ADB command building &amp; device detection), <code>common/screenshot_utils.py</code> (capture &amp; resize), and <code>common/cache_utils.py</code> (progressive-disclosure cache). The Gradle build system lives in the <code>gradle/</code> subpackage.</p>
   </div>
 </section>
 

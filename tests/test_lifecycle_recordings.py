@@ -130,7 +130,7 @@ def _full_name(component: str) -> str:
 
 
 def test_both_emulator_profiles_recorded_every_lifecycle_fixture():
-    assert len(LIFECYCLE_FIXTURES) == 27
+    assert len(LIFECYCLE_FIXTURES) == 29
     for profile in PROFILES:
         recorded = {entry["name"] for entry in _profile(profile).manifest["fixtures"]}
         assert set(LIFECYCLE_FIXTURES) <= recorded, profile

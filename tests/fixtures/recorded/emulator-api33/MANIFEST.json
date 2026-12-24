@@ -1637,6 +1637,26 @@
       "recorded_at": "2026-12-14T01:38:32Z"
     },
     {
+      "name": "lifecycle_focus_after_launcher_icon",
+      "file": "lifecycle_focus_after_launcher_icon.txt",
+      "command": "recorded in lifecycle_recents_after_launcher_icon's run: the focus lines after the icon's tap",
+      "description": "The focus lines after the scaffold was started from its launcher icon.",
+      "catches": [],
+      "bytes": 111,
+      "exit_status": 0,
+      "stream": "stdout",
+      "icon": {
+        "text": "ComposeFixture",
+        "content-desc": "ComposeFixture",
+        "bounds": "[57,975][298,1290]",
+        "package": "com.google.android.apps.nexuslauncher"
+      },
+      "focused_record": "5195727",
+      "focused_component": "com.example.composefixture/.DefaultActivity",
+      "task_intent": "act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] flg=0x10200000 cmp=com.example.composefixture/.DefaultActivity",
+      "recorded_at": "2026-12-23T22:10:53Z"
+    },
+    {
       "name": "lifecycle_focus_after_launcher_intent_to_other_task",
       "file": "lifecycle_focus_after_launcher_intent_to_other_task.txt",
       "command": "recorded in lifecycle_recents_task_without_category's run: the focus lines after lifecycle_return_launcher_intent_to_other_task",
@@ -1931,6 +1951,26 @@
         "state_remember_checkbox": "false"
       },
       "recorded_at": "2026-12-14T01:39:51Z"
+    },
+    {
+      "name": "lifecycle_recents_after_launcher_icon",
+      "file": "lifecycle_recents_after_launcher_icon.txt",
+      "command": "adb install app-debug.apk (neither fixture package installed); adb shell am force-stop com.example.composefixture; adb shell input keyevent KEYCODE_HOME; adb shell input swipe up the middle of the screen until the launcher shows a clickable node labelled 'ComposeFixture'; adb shell input tap at its centre; the focus lines until they name the scaffold's launcher activity; adb shell dumpsys activity recents",
+      "description": "The recent tasks with the scaffold's task in front, started by a tap on its launcher icon: the `intent=` line a real launcher's intent leaves, flags included, read before any HOME.",
+      "catches": [],
+      "bytes": 4316,
+      "exit_status": 0,
+      "stream": "stdout",
+      "icon": {
+        "text": "ComposeFixture",
+        "content-desc": "ComposeFixture",
+        "bounds": "[57,975][298,1290]",
+        "package": "com.google.android.apps.nexuslauncher"
+      },
+      "focused_record": "5195727",
+      "focused_component": "com.example.composefixture/.DefaultActivity",
+      "task_intent": "act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] flg=0x10200000 cmp=com.example.composefixture/.DefaultActivity",
+      "recorded_at": "2026-12-23T22:10:53Z"
     },
     {
       "name": "lifecycle_recents_task_without_category",
