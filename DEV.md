@@ -242,10 +242,11 @@ not re-read by anything, and what a browser shows of the site's source is not co
   above) installs the plugin with `codex` and `claude` into empty homes, from a clean export of
   HEAD, and compares what arrived with the plugin directory. It needs both CLIs on PATH at the
   versions `agent-cli-pins.txt` pins and refuses any other; each CLI is handed a home under a
-  temporary directory, not your `~/.codex` or `~/.claude`. To move a pin: install the new version, change the line in the
-  file and in `install-check.yml`, and run it with `--record`, which rewrites
-  `tests/fixtures/recorded/<cli>-<version>/`. The unit tests in `tests/test_verify_install.py` read
-  those recordings, so a pin nobody ran fails the suite.
+  temporary directory, not your `~/.codex` or `~/.claude`. To move a pin: install the new version,
+  change the line in the file, in `install-check.yml` and in README's table, and run it with
+  `--record`, which writes `tests/fixtures/recorded/<cli>-<version>/`; then delete the old version's
+  directory. The unit tests in `tests/test_verify_install.py` read those recordings, so a pin nobody
+  ran fails the suite.
 - **Measured costs.** `python tests/measure_costs.py` prints what one screen costs to read as a raw
   dump and through `screen_mapper` / `navigator`, from the recordings; nothing in it is typed. The
   screen rows are committed as `tests/fixtures/measurements/expected.json` and compared by

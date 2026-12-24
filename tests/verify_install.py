@@ -16,9 +16,11 @@ For each agent, in order, stopping at the first step that fails:
    it is the source's plugin directory, file for file and byte for byte.
 4. Every Python script of the installed copy answers `--help`, started by its
    absolute path from another directory.
-5. The agent's own listing shows the skill: Codex renders the prompt a session
-   would start with, and it holds the description in SKILL.md's frontmatter;
-   Claude Code's inventory of the plugin counts one skill, by this name.
+5. The installed SKILL.md has a description in its frontmatter, and the agent's
+   own listing shows the skill. Codex renders the prompt a session would start
+   with, and the skills list in it names this skill once, at the path of the
+   copy step 3 found; Claude Code's inventory of the plugin counts one skill, by
+   this name.
 
 What is installed is the commit HEAD names, exported clean, because a folder
 install copies the directory it is pointed at: uncommitted files and local
@@ -31,7 +33,9 @@ Python older than the scripts need.
 
 Limits. Both agents are installed from a folder; an install from GitHub
 (`owner/repo`), which clones, is not covered. Step 5 shows that the agent lists
-the skill, not that a model then uses it. Run against the pinned versions only:
+the skill, not that a model then uses it; and the pinned Codex lists a skill by
+name and path alone, so what it read as the description is not shown. Run
+against the pinned versions only:
 what another version does is unknown until the pin is moved and this passes.
 """
 
@@ -80,6 +84,12 @@ VERSION_WORD = re.compile(EXACT_VERSION)
 VERSION_LIKE = re.compile(r"\d\.\d")
 # Claude Code's inventory line for a plugin holding this one skill.
 ONE_SKILL = re.compile(rf"\s*Skills \(1\)\s+{re.escape(SKILL)}\s*")
+# The part of Codex's prompt that lists skills, and what its lines are: a table
+# of root directories, each with an alias, then one entry for each skill, whose
+# path starts with an alias.
+SKILLS_LIST = ("<skills_instructions>", "</skills_instructions>")
+SKILL_ROOT = re.compile(r"- `(r[0-9]+)` = `(.+)`")
+SKILL_ENTRY = f"- {PLUGIN}:{SKILL}:"
 
 
 def read_pins(text: str) -> dict[str, str]:
@@ -125,18 +135,51 @@ def _strings(node: object) -> list[str]:
     return [node] if isinstance(node, str) else []
 
 
-def codex_lists(output: str, description: str) -> bool:
-    """Whether the prompt `codex debug prompt-input` rendered holds the skill's description."""
+def codex_skills_list(output: str) -> str | None:
+    """The one skills list in the prompt `codex debug prompt-input` rendered, or None."""
     try:
         rendered = json.loads(output)
     except ValueError:
+        return None
+    opening, closing = SKILLS_LIST
+    found = [text for text in _strings(rendered) if opening in text]
+    if len(found) != 1 or not (found[0].startswith(opening) and found[0].endswith(closing)):
+        return None
+    return found[0]
+
+
+def codex_lists(output: str, skill: Path) -> bool:
+    """Whether Codex's skills list has one entry of this skill, and it is for this directory.
+
+    The entry is compared whole with the one the list's own root table makes
+    for the directory. A list that says an alias twice makes none.
+    """
+    lines = (codex_skills_list(output) or "").split("\n")
+    roots = [match.groups() for match in map(SKILL_ROOT.fullmatch, lines) if match]
+    if len(dict(roots)) != len(roots):
         return False
-    return any(description in text for text in _strings(rendered))
+    expected = [
+        f"{SKILL_ENTRY} (file: {alias}/{skill.relative_to(root).as_posix()}/SKILL.md)"
+        for alias, root in roots
+        if skill.is_relative_to(root)
+    ]
+    entries = [line for line in lines if line.startswith(SKILL_ENTRY)]
+    return len(entries) == 1 and entries[0] in expected
 
 
-def claude_lists(output: str, _description: str) -> bool:
+def claude_lists(output: str, _skill: Path) -> bool:
     """Whether `claude plugin details` counts one skill in the plugin, by this skill's name."""
     return any(ONE_SKILL.fullmatch(line) for line in output.splitlines())
+
+
+def codex_keeps(output: str, home: Path) -> str:
+    """The skills list alone, with the home it names masked: the rest is Codex's prompt."""
+    return (codex_skills_list(output) or "").replace(str(home), "<home>")
+
+
+def claude_keeps(output: str, _home: Path) -> str:
+    """The whole answer."""
+    return output
 
 
 @dataclasses.dataclass(frozen=True)
@@ -149,13 +192,15 @@ class Agent:
     home_variable: str
     install: tuple[tuple[str, ...], ...]
     listing: tuple[str, ...]
-    lists: Callable[[str, str], bool]
+    lists: Callable[[str, Path], bool]
     listing_says: str
     # Where `--record` keeps this CLI's output: recorded/<profile>-<version>/.
     profile: str
     # Besides `--version`: the fixture name the listing's output is kept under,
-    # when that output is small and this repository's own to publish.
-    listing_fixture: str | None
+    # how much of it is kept, and what the manifest says of that.
+    listing_fixture: str
+    keeps: Callable[[str, Path], str]
+    kept: str
     environment: tuple[tuple[str, str], ...] = ()
 
 
@@ -171,10 +216,12 @@ AGENTS = (
         ),
         listing=("debug", "prompt-input", "hello"),
         lists=codex_lists,
-        listing_says="the prompt a session starts with holds the skill's description",
+        listing_says="its skills list names the installed copy, once",
         profile="codex-cli",
-        # The rendered prompt is some 70 KB of Codex's own instructions.
-        listing_fixture=None,
+        # The rendered prompt is some 70 KB, nearly all Codex's own instructions.
+        listing_fixture="skills_instructions",
+        keeps=codex_keeps,
+        kept="the skills list alone, out of the JSON it is a string of; the home's path is <home>",
     ),
     Agent(
         key="claude",
@@ -190,6 +237,8 @@ AGENTS = (
         listing_says="the plugin's inventory counts one skill, by this name",
         profile="claude-code",
         listing_fixture="plugin_details",
+        keeps=claude_keeps,
+        kept="verbatim",
         # A CLI that replaced itself mid-check would no longer be the pinned one.
         environment=(("DISABLE_AUTOUPDATER", "1"),),
     ),
@@ -406,18 +455,18 @@ def check(agent: Agent, pin: str | None, source: Path, scratch: Path) -> Outcome
     if problems:
         return outcome
 
-    description = skill_description(skill)
-    if description is None:
-        problems.append("the installed SKILL.md has no frontmatter description to look for")
+    # The pinned Codex leaves a skill without one out of its list, and says nothing.
+    if skill_description(skill) is None:
+        problems.append("the installed SKILL.md has no description in its frontmatter")
         return outcome
     status, stdout, stderr = _run([cli, *agent.listing], cwd, env)
     shown = " ".join([agent.cli, *agent.listing])
     if status != 0:
         problems.append(f"`{shown}` exited {status}:\n{_tail(stdout + stderr)}")
-    elif not agent.lists(stdout, description):
+    elif not agent.lists(stdout, skill):
         problems.append(f"`{shown}` does not show the skill: {agent.listing_says} was not so")
-    elif agent.listing_fixture:
-        outcome.printed[agent.listing_fixture] = stdout
+    else:
+        outcome.printed[agent.listing_fixture] = agent.keeps(stdout, home)
     return outcome
 
 
@@ -453,6 +502,7 @@ def record(outcome: Outcome, commit: str) -> Path:
                 "name": name,
                 "file": f"{name}.txt",
                 "command": " ".join([outcome.agent.cli, *command]),
+                "kept": "verbatim" if name == "version" else outcome.agent.kept,
                 "sha256": hashlib.sha256(data).hexdigest(),
                 "bytes": len(data),
             }
@@ -466,9 +516,9 @@ def record(outcome: Outcome, commit: str) -> Path:
         "command": "python tests/verify_install.py --record",
         "source_commit": commit,
         "note": (
-            "Standard output of the agent's own CLI, verbatim, from a passing run of "
-            "tests/verify_install.py: an empty home, this plugin installed from a clean "
-            "export of source_commit. A tool corpus, not a device profile."
+            "Standard output of the agent's own CLI, as much of it as each fixture's `kept` "
+            "says, from a passing run of tests/verify_install.py: an empty home, this plugin "
+            "installed from a clean export of source_commit. A tool corpus, not a device profile."
         ),
         "fixtures": fixtures,
     }

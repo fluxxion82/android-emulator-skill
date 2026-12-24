@@ -15,9 +15,9 @@
 #   - tests/fixtures/recorded/<cli>-<version>/ holds what that version printed,
 #     and tests/test_verify_install.py fails a pin that has no recording.
 #
-# To move a pin: install the new version, change the line here and in the
-# workflow, and run `python tests/verify_install.py --record`. The check passing
-# against the new version is what the new pin claims.
+# To move a pin, follow DEV.md ("The install check"): the line is also in the
+# workflow and in README's table, and the new version is recorded. The check
+# passing against the new version is what the new pin claims.
 
-@openai/codex@0.170.0
+@openai/codex@0.177.4
 @anthropic-ai/claude-code@2.1.322
