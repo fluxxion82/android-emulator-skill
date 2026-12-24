@@ -24,11 +24,13 @@ The three implementations also returned two different shapes (a dict, and an
 from __future__ import annotations
 
 import ast
+import re
 import subprocess
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
+from fake_toolchain import FakeToolchain, Rule
 
 from common import adb_exec, hierarchy
 
@@ -178,6 +180,40 @@ def test_a_dump_with_no_xml_is_an_error_not_an_empty_tree(fake_dump):
     fake_dump("UI hierchary dumped to: /dev/tty")
     with pytest.raises(hierarchy.HierarchyError):
         hierarchy.capture_hierarchy("emulator-5554")
+
+
+def test_a_dump_that_is_not_retried_is_said_as_one_attempt(fake_dump):
+    """A cut-off document does not pass by itself: one dump is made, and one is said."""
+    whole = _recorded("uiautomator_compose_default")
+    calls = fake_dump(whole[: whole.index("</hierarchy>") // 2])
+
+    with pytest.raises(hierarchy.HierarchyError) as excinfo:
+        hierarchy.capture_hierarchy("emulator-5554")
+
+    assert len(calls) == 1
+    assert "after 1 attempt " in str(excinfo.value)
+
+
+def test_a_dump_cut_off_before_its_end_is_said_without_any_of_it(fake_dump):
+    """A started document holds what the screen holds, a password field's text included.
+
+    The error names what happened and how much arrived; no part of the
+    document is quoted, whatever its first characters are.
+    """
+    whole = _recorded("uiautomator_compose_default")
+    cut = whole[: whole.index("</hierarchy>") * 2 // 3]
+    assert "<node" in cut and "</hierarchy>" not in cut
+    fake_dump(cut)
+
+    with pytest.raises(hierarchy.HierarchyError) as excinfo:
+        hierarchy.capture_hierarchy("emulator-5554", retries=1)
+
+    message = str(excinfo.value)
+    assert "</hierarchy>" in message and f"{len(cut)} characters" in message
+    assert "<node" not in message and "<?xml" not in message and "<hierarchy" not in message
+    assert not any(
+        value and value in message for value in re.findall(r'(?:text|class)="([^"]+)"', cut)
+    ), message
 
 
 # ---------------------------------------------------------------------------
@@ -469,3 +505,19 @@ def test_a_disabled_control_is_not_operable(recorded):
 
     checkbox.set("enabled", "false")
     assert not hierarchy.is_interactive(checkbox)
+
+
+def test_a_dump_cut_inside_a_character_is_a_hierarchy_error(monkeypatch, tmp_path, recorded):
+    """The recorded Settings dump cut inside a UTF-8 character, as `exec-out` leaves a dump
+    its device went away under: an error the callers handle, not a decoding traceback."""
+    data = recorded.data("uiautomator_settings_top.xml")
+    cut = data[: next(index for index, byte in enumerate(data) if byte > 0x7F) + 1]
+    with pytest.raises(UnicodeDecodeError):
+        cut.decode("utf-8")
+    chain = FakeToolchain(tmp_path / "toolchain")
+    chain.assert_isolated()
+    chain.install("adb", [Rule(("uiautomator", "dump"), stdout=cut)])
+    monkeypatch.setenv("PATH", chain.env()["PATH"])
+
+    with pytest.raises(hierarchy.HierarchyError):
+        hierarchy.capture_hierarchy("emulator-5554", retries=1)

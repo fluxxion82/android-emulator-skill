@@ -38,7 +38,10 @@ Design notes
 
 from __future__ import annotations
 
+import contextlib
 import subprocess
+import threading
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 from .env_config import env_int
@@ -176,6 +179,64 @@ class AdbResult:
         return self.stdout if self.stdout.strip() else self.stderr
 
 
+# The serials a run has bound to a transport (:func:`bind_transport`), kept per
+# thread: a call on any other thread (another run, a worker the run started, or a
+# call that is in no run) does not see them, whatever context it was started in.
+_LOCAL = threading.local()
+
+
+def _bindings() -> dict[str, str]:
+    """This thread's bindings, made empty the first time it asks."""
+    bound = getattr(_LOCAL, "bound", None)
+    if bound is None:
+        bound = _LOCAL.bound = {}
+    return bound
+
+
+def bind_transport(serial: str, transport_id: str) -> None:
+    """Address every later call for ``serial`` on this thread by the transport adb listed it on.
+
+    adb gives a device a new transport id each time it registers one: an
+    emulator that reboots, or another emulator that takes the serial, gets
+    another (seen by hand: 145 before a reboot, 148 after it). A call bound to
+    the old id is answered by no device (``adb_shell_transport_not_found``).
+    Two cases keep a number: a network device adb reconnects by itself, and a
+    restarted adb server, which numbers transports from 1 again. There only
+    the run's boot checks tell another device apart.
+    """
+    _bindings()[serial] = transport_id
+
+
+def unbind_transports() -> None:
+    """Forget this thread's bindings; a thread that chose no device has none."""
+    _bindings().clear()
+
+
+@contextlib.contextmanager
+def transport_scope() -> Iterator[None]:
+    """Bindings made inside last until it ends, however it ends; the ones before come back.
+
+    A script that chooses its device binds it for its own run: a caller that
+    runs it in its own process keeps none of that run's bindings after, and
+    runs on two threads each see only their own.
+    """
+    bound = _bindings()
+    saved = dict(bound)
+    try:
+        yield
+    finally:
+        bound.clear()
+        bound.update(saved)
+
+
+def target_args(serial: str | None) -> list[str]:
+    """How an argv names ``serial``: by its bound transport, else by itself; nothing for None."""
+    if not serial:
+        return []
+    bound = _bindings().get(serial)
+    return ["-t", bound] if bound else ["-s", serial]
+
+
 def build_command(operation: str, serial: str | None = None, *args: object) -> list[str]:
     """Assemble an adb argv, targeting a serial when one is given.
 
@@ -194,9 +255,7 @@ def build_command(operation: str, serial: str | None = None, *args: object) -> l
             f"`adb -s -l devices`. Pass None for the serial, or use serial=."
         )
 
-    cmd = ["adb"]
-    if serial:
-        cmd.extend(["-s", serial])
+    cmd = ["adb", *target_args(serial)]
     cmd.append(operation)
     cmd.extend(str(arg) for arg in args)
     return cmd
@@ -213,6 +272,8 @@ def _attached_serials() -> list[str]:
             ["adb", "devices"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=10,
             check=False,
         )
@@ -263,6 +324,15 @@ def _classify(stderr: str, serial: str | None) -> AdbError | None:
     ).lower()
     if not text:
         return None
+
+    if "no device with transport id" in text:
+        remedy = f"Check which device is {serial} now (`adb devices -l`), then run again."
+        return DeviceNotFoundError(
+            f"The device chosen as {serial} is gone from the transport adb listed it on: it "
+            f"disconnected, rebooted, or another device took its serial, so the command was not "
+            f"run on it. {remedy}",
+            remedy=remedy,
+        )
 
     if "more than one device" in text:
         remedy = _remedy_for_multiple_devices()
@@ -423,10 +493,16 @@ def run_adb(
     cmd = build_command(operation, serial, *args)
 
     try:
+        # Android writes UTF-8 whatever the host's locale is. A stream cut inside
+        # a character (`exec-out` ends 0 with what it had copied when its device
+        # goes away) is read with that character replaced, not raised past every
+        # caller.
         completed = subprocess.run(
             cmd,
             capture_output=True,
             text=not raw_text,
+            encoding=None if raw_text else "utf-8",
+            errors=None if raw_text else "replace",
             timeout=budget,
             check=False,
         )
@@ -519,7 +595,15 @@ def run_argv(
     """
     budget = DEFAULT_TIMEOUT if timeout is None else timeout
     try:
-        completed = subprocess.run(cmd, capture_output=True, text=text, timeout=budget, check=False)
+        completed = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=text,
+            encoding="utf-8" if text else None,
+            errors="replace" if text else None,
+            timeout=budget,
+            check=False,
+        )
     except OSError as exc:
         raise _not_installed_error() from exc
     except subprocess.TimeoutExpired as exc:

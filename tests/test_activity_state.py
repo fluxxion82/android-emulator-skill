@@ -100,6 +100,17 @@ def test_after_home_the_focus_is_the_launcher_s(profile):
     assert focus.window_package == LAUNCHER
 
 
+def test_an_exit_1_that_said_something_is_not_a_grep_that_matched_nothing():
+    """grep ends 1 saying nothing when no line matches; adb's own failure at exit 1 says
+    why on stderr (`error: closed`), and that is the reason given."""
+    said = activity_state.parse_focus(AdbCall(["adb"], 1, "", "error: closed", 10.0))
+    silent = activity_state.parse_focus(AdbCall(["adb"], 1, "", "", 10.0))
+
+    assert said.answer is Answer.UNKNOWN and silent.answer is Answer.UNKNOWN
+    assert "grep" not in said.reason and "error: closed" in said.reason, said.reason
+    assert "grep matched nothing" in silent.reason
+
+
 @pytest.mark.parametrize("profile", PROFILES)
 def test_the_window_s_user_is_read_and_held_against_the_app_s(profile):
     call = _replayed(profile, "lifecycle_focus_before")
@@ -455,9 +466,15 @@ def test_a_task_whose_task_id_line_disagrees_is_unknown():
 
 @pytest.mark.parametrize(
     ("field", "added"),
-    [("dat", "dat=content://x"), ("typ", "typ=text/plain"), ("pkg", "pkg=com.example.other")],
+    [
+        ("dat", "dat=https://example.com/reset?token=s3cr3t"),
+        ("typ", "typ=text/plain"),
+        ("pkg", "pkg=com.example.other"),
+        ("(has extras)", "(has extras)"),
+    ],
 )
 def test_a_base_intent_with_a_field_this_does_not_send_is_not_resendable(field, added):
+    """The field is named, never its value: a deep link's data can carry a token."""
     recents = _replayed("emulator-api35", "lifecycle_recents_launcher_task")
     line = _task_line(recents.stdout)
     changed = recents.stdout.replace(line, line.replace(" cmp=", " " + added + " cmp="))
@@ -465,8 +482,29 @@ def test_a_base_intent_with_a_field_this_does_not_send_is_not_resendable(field, 
     intent = activity_state.parse_task_intent(_call(changed), 14)
 
     assert intent.answer is Answer.PRESENT
-    assert intent.unsupported == (added,)
+    assert intent.unsupported == (field,)
     assert not intent.resendable
+    value = added.partition("=")[2]
+    if value:
+        assert value not in intent.why_not_resendable
+        assert value not in repr(intent.unsupported)
+
+
+def test_a_part_of_an_intent_that_names_no_field_is_not_quoted():
+    """What follows a space inside a value is no field of its own, and is not shown either."""
+    intent = _changed_task(" cmp=", " dat=https://example.com/a b=c d s3cr3t cmp=")
+
+    assert intent.unsupported == ("dat", "a part that names no field")
+    assert "s3cr3t" not in intent.why_not_resendable
+
+
+def test_a_value_shaped_like_a_field_after_a_space_is_no_field():
+    """``dat=`` can hold a space, and what follows can look like ``word=``: not a name."""
+    intent = _changed_task(" cmp=", " dat=content://example.com/Reset QWxhZA== cmp=")
+
+    assert intent.unsupported == ("dat", "a part that names no field")
+    assert "QWxhZA" not in intent.why_not_resendable
+    assert "QWxhZA" not in repr(intent.unsupported)
 
 
 def test_a_base_intent_whose_action_is_not_main_is_not_resendable():
@@ -493,25 +531,37 @@ def test_a_component_that_is_not_package_slash_class_is_not_resendable(cmp):
     intent = _changed_task(f"cmp={DEFAULT}", f"cmp={cmp}")
 
     assert intent.component is None
-    assert intent.malformed == (f"cmp={cmp}",)
+    assert intent.malformed == ("cmp",)
     assert not intent.resendable
-    assert f"cmp={cmp}" in intent.why_not_resendable
+    assert "its cmp is in a shape" in intent.why_not_resendable
+    assert cmp not in intent.why_not_resendable
+
+
+def test_the_focused_window_s_own_id_is_kept():
+    """A window made again for the same activity has the same title and another id."""
+    call = _replayed("emulator-api35", "lifecycle_focus_before")
+    (shown,) = re.findall(r"mCurrentFocus=Window\{(\w+) ", call.stdout)
+
+    focus = activity_state.parse_focus(call)
+
+    assert focus.window_id == shown
 
 
 def test_a_category_outside_brackets_is_not_read_as_one():
     intent = _changed_task(f"cat=[{LAUNCHER_CATEGORY}]", f"cat={LAUNCHER_CATEGORY}")
 
     assert intent.categories == ()
-    assert intent.malformed == (f"cat={LAUNCHER_CATEGORY}",)
+    assert intent.malformed == ("cat",)
     assert not intent.resendable
+    assert LAUNCHER_CATEGORY not in intent.why_not_resendable
 
 
 @pytest.mark.parametrize(
     ("old", "new", "said"),
     [
         (f" cmp={DEFAULT}", "", "names no component"),
-        (MAIN, VIEW, f"its action is {VIEW}, not {MAIN}"),
-        (" cmp=", " dat=content://x cmp=", "dat=content://x"),
+        (MAIN, VIEW, f"its action is not {MAIN}"),
+        (" cmp=", " dat=content://x cmp=", "its fields dat are not sent again"),
     ],
     ids=["no-component", "not-main", "unsupported"],
 )

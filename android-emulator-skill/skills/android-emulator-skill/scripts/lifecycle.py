@@ -41,7 +41,7 @@ import time
 from dataclasses import dataclass, field
 from typing import NoReturn
 
-from common import adb_exec, app_ops, cli, screen_diff
+from common import adb_exec, app_ops, cli, dump_read, screen_diff
 from common.activity_state import (
     READ_TIMEOUT_SECONDS,
     ActivityRecord,
@@ -54,7 +54,7 @@ from common.activity_state import (
     read_records,
     read_task_intent,
 )
-from common.device_utils import quote_for_device_shell, resolve_run_device
+from common.device_utils import confirm_transport, quote_for_device_shell, resolve_run_device
 from common.hierarchy import HierarchyError, capture_hierarchy_dict
 from common.screen_diff import ScreenDifference, compare, controls, shows_package
 
@@ -65,6 +65,9 @@ POLL_SECONDS = 0.2
 RETURN_TIMEOUT_SECONDS = 60.0
 # One dump of the screen: uiautomator waits for idle, which a busy screen delays.
 CAPTURE_TIMEOUT_SECONDS = 30
+# A screen is the activity's only when the focus is the same before and after
+# its dump; after the return, the dump is made again this many times at most.
+CAPTURE_ATTEMPTS = 3
 
 _PACKAGE_NAME = re.compile(r"[A-Za-z][\w]*(?:\.[A-Za-z][\w]*)+")
 
@@ -80,8 +83,8 @@ PRECONDITION, HOME, STOP, KILL, RETURN, CAPTURE = (
 LIMITS = (
     "am kill removes the package's background processes for the user in front (its own "
     "scope); only the default-named one (named exactly as the package) is watched.",
-    "The difference is of the controls the dump shows; what is off screen, not exposed to "
-    "accessibility or kept where no control shows is not compared.",
+    "The difference is of the controls the dump holds; what the dump does not hold, and "
+    "state no control shows, is not compared.",
     "Not a verdict on the app's state: a control that matched unchanged is one the dump "
     "shows the same.",
 )
@@ -115,6 +118,29 @@ def _moved(before: ActivityRecord, now: ActivityRecord) -> list[str]:
     ]
 
 
+_FOCUS_IDENTITY = (
+    "answer",
+    "record",
+    "user",
+    "component",
+    "task",
+    "window",
+    "window_user",
+    "window_id",
+)
+
+
+def _same_focus(first: Focus, second: Focus) -> bool:
+    """Whether two reads name the same record, task, user and window."""
+    return all(getattr(first, name) == getattr(second, name) for name in _FOCUS_IDENTITY)
+
+
+def _focus_said(focus: Focus) -> str:
+    if focus.answer is not Answer.PRESENT or focus.component is None:
+        return "no activity"
+    return f"{focus.component} (record {focus.record}, window {focus.window_id} {focus.window})"
+
+
 def _window_said(focus: Focus) -> str:
     if focus.window is None:
         return "no window"
@@ -143,6 +169,7 @@ class ProcessDeath:
     serial: str
     package: str
     stage: str = PRECONDITION
+    boot: str | None = None
     focus_before: Focus | None = None
     record: ActivityRecord | None = None
     pids_before: tuple[int, ...] = ()
@@ -160,10 +187,14 @@ class ProcessDeath:
     difference: ScreenDifference | None = None
     unavailable: str | None = None
     sent: list[str] = field(default_factory=list)
+    return_sent: str | None = None
 
     # --- the steps ------------------------------------------------------------
 
     def run(self) -> None:
+        self.boot = self._boot_now()
+        # The boot every later check compares with must be the chosen device's.
+        confirm_transport(self.serial)
         self._in_front()
         self.stage = HOME
         self._home()
@@ -220,7 +251,7 @@ class ProcessDeath:
         why = intent.why_not_resendable
         if why is not None:
             self._refuse(
-                f"task {focus.task} was started with {{{intent.intent}}}, and {why}, so a "
+                f"task {focus.task}'s base intent cannot be sent again: {why}, so a "
                 "return could open a new activity instead of the task"
             )
         assert intent.component is not None
@@ -230,6 +261,17 @@ class ProcessDeath:
                 "sending its intent again would open that app"
             )
         self.screen_before = self._capture("before HOME")
+        again = read_focus(self.serial)
+        if again.answer is Answer.UNKNOWN:
+            self._refuse(
+                f"what is in front after the screen was captured could not be read "
+                f"({again.reason})"
+            )
+        if not _same_focus(focus, again):
+            self._refuse(
+                f"the focus moved from {_focus_said(focus)} to {_focus_said(again)} while the "
+                "screen was captured, so the dump may be another screen's"
+            )
         if not controls(self.screen_before, self.package):
             self._refuse(f"the screen shows none of {self.package}'s controls")
 
@@ -266,7 +308,37 @@ class ProcessDeath:
         """The bound for one read while waiting: what is left of ``wait``, at least 1 s."""
         return max(1.0, min(READ_TIMEOUT_SECONDS, wait - (time.monotonic() - started)))
 
+    def _boot_now(self) -> str:
+        try:
+            return dump_read.boot_id(self.serial)
+        except dump_read.DeviceGoneError as error:
+            raise error.error from error
+        except dump_read.ReadRefusedError as error:
+            if isinstance(error.__cause__, adb_exec.AdbError):
+                raise error.__cause__ from error
+            self._refuse(
+                f"{error} So whether {self.serial} is still the device the run began on is "
+                "not known"
+            )
+
+    def _same_device(self, before: str) -> None:
+        """Send ``before`` only to the device the run began on.
+
+        A serial can name another device with no failed call between: one
+        rebooted, or another emulator took its port. The boot is read again
+        right before each command that changes the device.
+        """
+        if self._boot_now() != self.boot:
+            raise adb_exec.DeviceNotFoundError(
+                f"The device the run began on is no longer on {self.serial}: {self.serial} is "
+                "in another boot now (the device rebooted, or another emulator took its "
+                f"serial), so {before} was not sent.",
+                remedy=f"Check which device is {self.serial} now (`adb devices -l`), then run "
+                "again.",
+            )
+
     def _home(self) -> None:
+        self._same_device("HOME")
         self.sent.append("input keyevent KEYCODE_HOME")
         result = adb_exec.run_adb(
             "shell", self.serial, "input", "keyevent", "KEYCODE_HOME", check=False
@@ -323,6 +395,7 @@ class ProcessDeath:
         record, focus = self.record, self.focus_before
         assert record is not None and focus is not None and focus.user is not None
         user = str(focus.user)
+        self._same_device("am kill")
         self.sent.append(f"am kill --user {user} {self.package}")
         killed = adb_exec.run_adb(
             "shell",
@@ -359,6 +432,13 @@ class ProcessDeath:
     def _return(self) -> None:
         intent, focus = self.intent, self.focus_before
         assert intent is not None and focus is not None and intent.component is not None
+        self._same_device("the return")
+        # Kept as sent before it is sent, as HOME and the kill are: a return
+        # whose device is lost on the way was still attempted.
+        self.return_sent = " ".join(
+            app_ops.launch_command(intent.component, user=focus.user, categories=intent.categories)
+        )
+        self.sent.append(self.return_sent)
         self.launch = app_ops.launch_activity(
             self.serial,
             intent.component,
@@ -366,15 +446,22 @@ class ProcessDeath:
             categories=intent.categories,
             timeout=RETURN_TIMEOUT_SECONDS,
         )
-        self.sent.append(
-            " ".join(self.launch.call.command[self.launch.call.command.index("shell") + 1 :])
-        )
         if not self.launch.accepted:
             call = self.launch.call
             if not call.came_back:
                 self._refuse(
                     f"am start gave no answer within {call.timeout:g} s, so whether Android "
                     "accepted the return is not known"
+                )
+            elif not self.launch.answered:
+                self._refuse(
+                    f"am start ended exit {call.returncode} with no Status or Error line, so "
+                    "whether Android accepted the return is not known"
+                )
+            elif self.launch.android_accepted:
+                self._refuse(
+                    f"Android accepted the return (Status: ok), but am start ended exit "
+                    f"{call.returncode}"
                 )
             else:
                 stderr = call.stderr.strip().splitlines()
@@ -389,18 +476,75 @@ class ProcessDeath:
         before = self.focus_before
         assert before is not None
         started = time.monotonic()
-        focus = read_focus(self.serial, timeout=self._left(started, WINDOW_WAIT_SECONDS))
-        # The app's own window, not only its record: an overlay over it, or no
-        # window yet right after the launch, is waited out.
+        focus = self._own_window(
+            read_focus(self.serial, timeout=self._left(started, WINDOW_WAIT_SECONDS)), started
+        )
+        # An app can hand the activity that came back on to another one (a
+        # login, after process death) while the screen is dumped: the dump is
+        # the activity's only when the focus reads the same on both sides of it.
+        # The pids said are read with the focus each dump is checked against.
+        for attempt in range(1, CAPTURE_ATTEMPTS + 1):
+            self.focus_after = focus
+            self.pids_after = read_processes(
+                self.serial, self.package, timeout=self._left(started, WINDOW_WAIT_SECONDS)
+            )
+            if not self._comparable(focus, before):
+                return
+            # What came back is the focus's to say, the dump's success aside;
+            # a focus that moves during the dump takes it back.
+            self.came_back = "same_record" if focus.record == before.record else "same_activity"
+            after = self._capture_after()
+            again = read_focus(self.serial)
+            if _same_focus(focus, again):
+                break
+            # The dump is dropped, and with it what was read for its focus.
+            self.came_back = None
+            self.pids_after = None
+            self.focus_after = again
+            if again.answer is Answer.UNKNOWN:
+                self._unavailable(
+                    "what is in front after the screen was captured could not be read "
+                    f"({again.reason})"
+                )
+            if attempt == CAPTURE_ATTEMPTS:
+                self._unavailable(
+                    f"the focus moved from {_focus_said(focus)} to {_focus_said(again)} while "
+                    f"the screen was captured, each of {CAPTURE_ATTEMPTS} times"
+                )
+            started = time.monotonic()
+            focus = self._own_window(again, started)
+        if not shows_package(after, self.package):
+            self._unavailable(f"the dump after the return holds no node of {self.package}")
+        assert self.screen_before is not None
+        self.difference = compare(self.screen_before, after, self.package)
+
+    def _own_window(self, focus: Focus, started: float) -> Focus:
+        """``focus``, read again until the app's own window has it, at most the window wait.
+
+        Not only its record: an overlay over it, or no window yet right after
+        the launch, is waited out.
+        """
         while not focus.shows(self.package):
             if time.monotonic() - started >= WINDOW_WAIT_SECONDS:
                 break
             time.sleep(POLL_SECONDS)
             focus = read_focus(self.serial, timeout=self._left(started, WINDOW_WAIT_SECONDS))
-        self.focus_after = focus
-        self.pids_after = read_processes(
-            self.serial, self.package, timeout=self._left(started, WINDOW_WAIT_SECONDS)
-        )
+        return focus
+
+    def _capture_after(self) -> dict:
+        try:
+            return capture_hierarchy_dict(self.serial, timeout=CAPTURE_TIMEOUT_SECONDS)
+        except adb_exec.DeviceError:
+            raise
+        except (HierarchyError, adb_exec.AdbError) as error:
+            self._unavailable(f"the screen could not be captured after the return: {error}")
+
+    def _comparable(self, focus: Focus, before: Focus) -> bool:
+        """Whether the activity in front after the return is the one to compare.
+
+        A different activity or instance is the answer itself (False, with
+        ``came_back`` and why no difference); anything else in front is a refusal.
+        """
         if focus.answer is Answer.UNKNOWN:
             self._unavailable(
                 f"what is in front after the return could not be read ({focus.reason})"
@@ -420,7 +564,7 @@ class ProcessDeath:
                 f"{focus.component} came back, not {before.component}: a different "
                 "screen, so no difference is computed"
             )
-            return
+            return False
         if (focus.task, focus.user) != (before.task, before.user):
             self.came_back = "different_instance"
             self.unavailable = (
@@ -428,18 +572,16 @@ class ProcessDeath:
                 f"task {before.task} for user {before.user}: another instance, so no "
                 "difference is computed"
             )
-            return
-        self.came_back = "same_record" if focus.record == before.record else "same_activity"
-        try:
-            after = capture_hierarchy_dict(self.serial, timeout=CAPTURE_TIMEOUT_SECONDS)
-        except adb_exec.DeviceError:
-            raise
-        except (HierarchyError, adb_exec.AdbError) as error:
-            self._unavailable(f"the screen could not be captured after the return: {error}")
-        if not shows_package(after, self.package):
-            self._unavailable(f"the dump after the return holds no node of {self.package}")
-        assert self.screen_before is not None
-        self.difference = compare(self.screen_before, after, self.package)
+            return False
+        return True
+
+    def _sendable(self, intent: TaskIntent | None) -> bool:
+        return (
+            intent is not None
+            and intent.resendable
+            and intent.component is not None
+            and intent.component.partition("/")[0] == self.package
+        )
 
     def _refuse(self, error: str) -> NoReturn:
         raise _Stopped(self.stage, error, _REMEDIES[self.stage])
@@ -475,8 +617,11 @@ class ProcessDeath:
             "stopped": {"state": self.stopped_state, "seconds": self.stopped_seconds},
             "route": {
                 "task": intent.task if intent else None,
-                "intent": intent.intent if intent else None,
-                "sent": self.sent[-1] if launch else None,
+                # Only an intent the run would send is shown: one that can be
+                # sent again (action, categories, flags and component, nothing
+                # else) and names one of the package's own activities.
+                "intent": intent.intent if self._sendable(intent) else None,
+                "sent": self.return_sent,
                 "status": launch.status if launch else None,
                 "reported": launch.reported if launch else None,
                 "brought_to_front": _brought_to_front(launch),
@@ -591,14 +736,21 @@ def _processes_said(processes: Processes) -> str:
     return f"exit {call.returncode}, {stream!r}"
 
 
+_BROUGHT_TO_FRONT = "Warning: Activity not started, its current task has been brought to the front"
+
+
 def _brought_to_front(launch: app_ops.LaunchResult | None) -> bool | None:
-    """Whether am start said it brought the task to the front; None when it gave no answer."""
+    """Whether am start said it brought the task to the front.
+
+    Android writes that warning before the status, so a whole warning line is
+    said whatever followed it; without one, None when Android's answer is not
+    known.
+    """
     if launch is None or not launch.call.came_back:
         return None
-    return any(
-        line.strip().startswith("Warning: Activity not started, its current task has been brought")
-        for line in launch.call.stdout.splitlines()
-    )
+    if any(line.strip() == _BROUGHT_TO_FRONT for line in launch.call.stdout.splitlines()):
+        return True
+    return False if launch.answered else None
 
 
 def _short(intent: TaskIntent) -> str:
@@ -696,7 +848,8 @@ Examples:
     )
     parser.add_argument("--json", action="store_true", help="the whole answer as JSON")
     args = parser.parse_args(argv)
-    return _process_death(args)
+    with adb_exec.transport_scope():
+        return _process_death(args)
 
 
 if __name__ == "__main__":

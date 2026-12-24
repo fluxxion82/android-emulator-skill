@@ -295,6 +295,42 @@
       "recorded_at": "2026-10-24T18:30:17Z"
     },
     {
+      "name": "adb_shell_lost_mid_command",
+      "file": "adb_shell_lost_mid_command.txt",
+      "command": "adb -t <the emulator's transport id> shell sleep 40, with adb -t <that id> reboot 4 s in; adb -s <emulator> wait-for-device; poll getprop sys.boot_completed until 1",
+      "description": "What a call bound to a device's transport answers when the device goes away while the command runs: the emulator is rebooted under a running `adb -t <id> shell sleep 40`. Exit 255 with nothing on either stream: no device error is named, so a call that loses its device this way reads as the remote command's own failure (the gap references/known-gaps.md states). Manifest: `transport_id`.",
+      "catches": [],
+      "bytes": 0,
+      "exit_status": 255,
+      "stream": "empty",
+      "transport_id": "153",
+      "recorded_at": "2026-12-24T09:56:32Z"
+    },
+    {
+      "name": "adb_shell_transport_not_found",
+      "file": "adb_shell_transport_not_found.txt",
+      "command": "adb -t <an id no device holds> shell getprop ro.build.version.sdk",
+      "description": "What `adb -t <id> shell` says when no device holds that transport id -- the answer every call of a run bound to a device's transport gets once the device rebooted (an emulator) or was replaced on its serial: `adb: no device with transport id '<id>'`, exit 1. It says neither 'not found' nor 'no devices', so adb_exec._classify needs its own match for it. Host adb only. Manifest: `transport_id`.",
+      "catches": [],
+      "bytes": 42,
+      "exit_status": 1,
+      "stream": "stderr",
+      "transport_id": "100153",
+      "recorded_at": "2026-12-24T09:35:24Z"
+    },
+    {
+      "name": "adb_transport_not_found",
+      "file": "adb_transport_not_found.txt",
+      "command": "adb -t <an id no device holds> get-state",
+      "description": "The same refusal from `get-state`, prefixed 'error:' where `shell` says 'adb:', as for an unknown serial (adb_device_not_found, adb_shell_device_not_found). Host adb only. Manifest: `transport_id`.",
+      "catches": [],
+      "bytes": 44,
+      "exit_status": 1,
+      "stream": "stderr",
+      "transport_id": "100153",
+      "recorded_at": "2026-12-24T09:35:24Z"
+    },
+    {
       "name": "adb_unauthorized_get_state",
       "file": "adb_unauthorized_get_state.txt",
       "command": "adb -s <the unauthorized emulator> get-state",
@@ -1816,6 +1852,26 @@
       "recorded_at": "2026-12-14T01:38:32Z"
     },
     {
+      "name": "lifecycle_recents_after_launcher_icon",
+      "file": "lifecycle_recents_after_launcher_icon.txt",
+      "command": "adb install app-debug.apk (neither fixture package installed); adb shell am force-stop com.example.composefixture; adb shell input keyevent KEYCODE_HOME; adb shell input swipe up the middle of the screen until the launcher shows a clickable node labelled 'ComposeFixture'; adb shell input tap at its centre; the focus lines until they name the scaffold's launcher activity; adb shell dumpsys activity recents",
+      "description": "The recent tasks with the scaffold's task in front, started by a tap on its launcher icon: the `intent=` line a real launcher's intent leaves, flags included, read before any HOME.",
+      "catches": [],
+      "bytes": 4316,
+      "exit_status": 0,
+      "stream": "stdout",
+      "icon": {
+        "text": "ComposeFixture",
+        "content-desc": "ComposeFixture",
+        "bounds": "[57,975][298,1290]",
+        "package": "com.google.android.apps.nexuslauncher"
+      },
+      "focused_record": "5195727",
+      "focused_component": "com.example.composefixture/.DefaultActivity",
+      "task_intent": "act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] flg=0x10200000 cmp=com.example.composefixture/.DefaultActivity",
+      "recorded_at": "2026-12-23T22:10:53Z"
+    },
+    {
       "name": "lifecycle_recents_launcher_task",
       "file": "lifecycle_recents_launcher_task.txt",
       "command": "recorded in lifecycle_am_kill_backgrounded's run: adb shell dumpsys activity recents, after the kill",
@@ -1951,26 +2007,6 @@
         "state_remember_checkbox": "false"
       },
       "recorded_at": "2026-12-14T01:39:51Z"
-    },
-    {
-      "name": "lifecycle_recents_after_launcher_icon",
-      "file": "lifecycle_recents_after_launcher_icon.txt",
-      "command": "adb install app-debug.apk (neither fixture package installed); adb shell am force-stop com.example.composefixture; adb shell input keyevent KEYCODE_HOME; adb shell input swipe up the middle of the screen until the launcher shows a clickable node labelled 'ComposeFixture'; adb shell input tap at its centre; the focus lines until they name the scaffold's launcher activity; adb shell dumpsys activity recents",
-      "description": "The recent tasks with the scaffold's task in front, started by a tap on its launcher icon: the `intent=` line a real launcher's intent leaves, flags included, read before any HOME.",
-      "catches": [],
-      "bytes": 4316,
-      "exit_status": 0,
-      "stream": "stdout",
-      "icon": {
-        "text": "ComposeFixture",
-        "content-desc": "ComposeFixture",
-        "bounds": "[57,975][298,1290]",
-        "package": "com.google.android.apps.nexuslauncher"
-      },
-      "focused_record": "5195727",
-      "focused_component": "com.example.composefixture/.DefaultActivity",
-      "task_intent": "act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] flg=0x10200000 cmp=com.example.composefixture/.DefaultActivity",
-      "recorded_at": "2026-12-23T22:10:53Z"
     },
     {
       "name": "lifecycle_recents_task_without_category",

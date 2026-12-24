@@ -307,15 +307,76 @@ class LaunchResult:
         return am_start_error(self.call.stdout)
 
     @property
+    def answered(self) -> bool:
+        """Whether Android's answer is known: adb answered, and not as it ends a lost shell.
+
+        A shell whose device goes away ends 255 with nothing said
+        (``adb_shell_lost_mid_command``); ``am start`` refuses with an
+        ``Error:`` line and exit 1 (``am_start_wait_missing``). So exit 255
+        with neither a ``Status:`` nor an ``Error:`` line says nothing of what
+        Android did: the launch may have gone through.
+        """
+        call = self.call
+        if not call.came_back:
+            return False
+        return not (call.returncode == 255 and self.status is None and self.error is None)
+
+    @property
+    def android_accepted(self) -> bool | None:
+        """Android's own answer: ``Status: ok`` or not; None when it is not :attr:`answered`.
+
+        Not adb's: adb's client writes a shell's output before its exit status,
+        so a call whose device went away after ``Status: ok`` was printed ends
+        255 with Android's answer in it.
+        """
+        if not self.answered:
+            return None
+        return (self.status or "").lower() == "ok"
+
+    @property
     def accepted(self) -> bool:
-        """``Status: ok``: Android accepted the launch. Not that the app survived it."""
-        return self.call.returncode == 0 and (self.status or "").lower() == "ok"
+        """Android said ``Status: ok`` and adb's call ended 0. Not that the app survived it."""
+        return self.android_accepted is True and self.call.returncode == 0
 
     @property
     def stopped(self) -> bool:
         """Whether ``am`` said it stopped the package first (``-S``): ``Stopping: <package>``."""
         lines = self.call.stdout.splitlines()
         return bool(lines) and lines[0].strip() == f"Stopping: {self.requested.partition('/')[0]}"
+
+
+def launch_command(
+    component: str,
+    *,
+    user: int | None = None,
+    stop: bool = False,
+    categories: Sequence[str] = (),
+    extras: dict[str, str] | None = None,
+) -> list[str]:
+    """What :func:`launch_activity` runs after ``adb shell``, each part quoted for the device."""
+    stopping = [quote_for_device_shell(flag) for flag in ("-S",) if stop]
+    pinned = [
+        quote_for_device_shell(part) for part in (("--user", str(user)) if user is not None else ())
+    ]
+    categorized = [quote_for_device_shell(part) for name in categories for part in ("-c", name)]
+    extra_args = [
+        quote_for_device_shell(part)
+        for key, value in (extras or {}).items()
+        for part in ("--es", key, value)
+    ]
+    return [
+        "am",
+        "start",
+        "-W",
+        *stopping,
+        *pinned,
+        "-n",
+        quote_for_device_shell(component),
+        "-a",
+        _MAIN_ACTION,
+        *categorized,
+        *extra_args,
+    ]
 
 
 def launch_activity(
@@ -349,28 +410,10 @@ def launch_activity(
     Raises:
         adb_exec.DeviceError: The device could not be reached.
     """
-    stopping = [quote_for_device_shell(flag) for flag in ("-S",) if stop]
-    pinned = [
-        quote_for_device_shell(part) for part in (("--user", str(user)) if user is not None else ())
-    ]
-    categorized = [quote_for_device_shell(part) for name in categories for part in ("-c", name)]
-    extra_args = [
-        quote_for_device_shell(part)
-        for key, value in (extras or {}).items()
-        for part in ("--es", key, value)
-    ]
+    # Splatted where it is built, so tests/test_shape_guards.py reads launch_command's
+    # quoting as what is sent: a list bound to a name could be changed first.
     call = _shell(
-        "am",
-        "start",
-        "-W",
-        *stopping,
-        *pinned,
-        "-n",
-        quote_for_device_shell(component),
-        "-a",
-        _MAIN_ACTION,
-        *categorized,
-        *extra_args,
+        *launch_command(component, user=user, stop=stop, categories=categories, extras=extras),
         serial=serial,
         timeout=timeout,
     )

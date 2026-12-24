@@ -241,6 +241,97 @@ def test_a_named_module_s_packaging_task_is_the_one_read(module, recorded_gradle
     assert request.packaging_task(log).path == ":app:packageDebug"
 
 
+@pytest.mark.parametrize(
+    "header",
+    [
+        "> Task :wear app:packageDebug",
+        "> Task :wear:packageDebug UP-TO-DATE extra",
+        "> Task :wear app:packageFreeDebug",
+        "> Task :wear app:packageCaféDebug",
+    ],
+)
+def test_a_packaging_header_this_does_not_read_is_refused_not_passed_over(header, recorded_gradle):
+    """``> Task :wear app:packageDebug`` once read as ``:wear`` with an outcome of
+    ``app:packageDebug``, so ``:app`` was chosen alone. A header is a task path and one of
+    Gradle's outcomes, or it is not read, and one that names the packaging task is refused."""
+    line = "> Task :app:packageDebug\n"
+    log = _edited(_log("debug", recorded_gradle), line, f"{line}\n{header}\n")
+
+    refusal = _refused(
+        "several_candidates", lambda: ApkRequest(variant="debug").packaging_task(log)
+    )
+
+    assert ":app:packageDebug" in refusal.candidates
+
+
+@pytest.mark.parametrize("module", [None, ":app"])
+def test_an_unread_header_that_packages_no_application_is_passed_over(module, recorded_gradle):
+    """``packageDebugResources`` packages a library's resources, not an APK: a header naming
+    it is no candidate, read or not, with or without --module."""
+    line = "> Task :app:packageDebug\n"
+    log = _edited(
+        _log("debug", recorded_gradle), line, f"{line}> Task :my lib:packageDebugResources\n"
+    )
+
+    task = ApkRequest(variant="debug", module=module).packaging_task(log)
+
+    assert task.path == ":app:packageDebug"
+
+
+def test_an_unread_header_of_another_module_is_passed_over_when_the_module_is_named(
+    recorded_gradle,
+):
+    line = "> Task :app:packageDebug\n"
+    log = _edited(_log("debug", recorded_gradle), line, f"{line}> Task :wear app:packageDebug\n")
+
+    task = ApkRequest(variant="debug", module=":app").packaging_task(log)
+
+    assert task.path == ":app:packageDebug"
+
+
+def test_an_unread_header_of_the_named_module_is_still_refused(recorded_gradle):
+    """Caught before --module was respected, and still: the named module's own packaging
+    task, printed in a shape this does not read, is not passed over."""
+    line = "> Task :app:packageDebug\n"
+    header = "> Task :app:packageDebug UP-TO-DATE extra"
+    log = _edited(_log("debug", recorded_gradle), line, f"{line}{header}\n")
+
+    _refused(
+        "several_candidates",
+        lambda: ApkRequest(variant="debug", module=":app").packaging_task(log),
+    )
+
+
+def test_one_module_s_build_type_beside_another_s_flavors_is_not_chosen_between(recorded_gradle):
+    """Without --module, `:wear:packageDebug` beside `:app`'s flavors is two applications.
+
+    No recording builds two applications; the second module's line is added to
+    the recorded flavored build's. The exact name must not win by being exact:
+    `:app` packaged debug too, once per flavor.
+    """
+    line = "> Task :app:packageFreeDebug\n"
+    both = _edited(_log("flavored", recorded_gradle), line, f"{line}\n> Task :wear:packageDebug\n")
+
+    refusal = _refused(
+        "several_candidates", lambda: ApkRequest(variant="debug").packaging_task(both)
+    )
+
+    assert refusal.candidates == [
+        ":app:packageFreeDebug",
+        ":app:packageProDebug",
+        ":wear:packageDebug",
+    ]
+    assert "--module :app" in refusal.remedy and "--module :wear" in refusal.remedy
+    # Naming the module is the remedy: :wear's task is read, :app's flavors are named.
+    named = ApkRequest(variant="debug", module=":wear").packaging_task(both)
+    assert named.path == ":wear:packageDebug"
+    flavors = _refused(
+        "several_candidates",
+        lambda: ApkRequest(variant="debug", module=":app").packaging_task(both),
+    )
+    assert "--variant freeDebug" in flavors.remedy
+
+
 def test_another_module_s_packaging_task_does_not_stand_in_for_the_named_one(recorded_gradle):
     request = ApkRequest(variant="debug", module=":wear")
 

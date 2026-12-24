@@ -17,7 +17,10 @@ appears in this file.
 from __future__ import annotations
 
 import json
+import re
 import shlex
+import subprocess
+from types import SimpleNamespace
 
 import pytest
 import record_fixtures as rf
@@ -51,6 +54,10 @@ HOST_ONLY = frozenset(
         # Host adb with no target, run only while two or more devices are
         # attached and with ANDROID_SERIAL removed: adb refuses it unaddressed.
         "adb_more_than_one_device",
+        # Host adb aimed at a transport id past every id the host lists: no
+        # device holds it, so adb refuses it before any device is reached.
+        "adb_shell_transport_not_found",
+        "adb_transport_not_found",
     }
 )
 
@@ -216,6 +223,9 @@ class _FakeChild:
     def _stop(self) -> None:
         self.stopped = True
 
+    def poll(self):
+        return 0 if self.stopped else None
+
     kill = terminate = _stop
 
     def wait(self, timeout=None):
@@ -246,12 +256,21 @@ def test_every_adb_call_of_a_full_run_names_the_resolved_serial(monkeypatch, tmp
     """
     calls: list[tuple[list[str], dict | None]] = []
     users = RecordedFixtures(RECORDED_ROOT / "emulator-api33").text("pm_list_users")
+    # The host lists the emulator (recorded), so a recorder that reboots it finds
+    # the transport it reboots by; a transport recorder picks one past it.
+    listing = RecordedFixtures(RECORDED_ROOT / "emulator-api35").text("adb_devices_single")
+    (row,) = [line.split() for line in listing.splitlines()[1:] if line.strip()]
+    (transport,) = [field.split(":", 1)[1] for field in row if field.startswith("transport_id:")]
+    assert row[0] == EMULATOR
+    named = (["-s", EMULATOR], ["-t", transport], ["-t", str(int(transport) + 100000)])
 
     def fake_run(argv, **kwargs):
         calls.append((list(argv), kwargs.get("env")))
         out = "33\n" if "getprop" in argv else ""
         if argv[-3:] == ["pm", "list", "users"]:
             out = users
+        if argv[1:] == ["devices", "-l"]:
+            out = listing
         if not kwargs.get("text"):
             return rf.subprocess.CompletedProcess(argv, 0, out.encode(), b"")
         return rf.subprocess.CompletedProcess(argv, 0, out, "")
@@ -264,14 +283,19 @@ def test_every_adb_call_of_a_full_run_names_the_resolved_serial(monkeypatch, tmp
 
     # Every fixture but the SDK-tool ones, which run no adb and read real files
     # off the host; the two host adb ones stay in, to hold their exemptions.
-    sdk_tools = HOST_ONLY - {"adb_waiting_for_device", "adb_more_than_one_device"}
+    sdk_tools = HOST_ONLY - {
+        "adb_waiting_for_device",
+        "adb_more_than_one_device",
+        "adb_shell_transport_not_found",
+        "adb_transport_not_found",
+    }
     rf.record(None, rf._known_names() - sdk_tools, "full")
 
     adb = [(argv, env) for argv, env in calls if argv and argv[0] == "adb"]
     unnamed = [
         argv
         for argv, env in adb
-        if argv[1:3] != ["-s", EMULATOR]
+        if argv[1:3] not in named
         and argv[1] not in rf._HOST_ADB_SUBCOMMANDS
         and not (env and env.get("ANDROID_SERIAL") == NOT_ATTACHED)
     ]
@@ -279,7 +303,7 @@ def test_every_adb_call_of_a_full_run_names_the_resolved_serial(monkeypatch, tmp
 
     issued = [" ".join(argv) for argv, _env in adb]
     for step in (
-        f"adb -s {EMULATOR} reboot",
+        f"adb -t {transport} reboot",
         f"adb -s {EMULATOR} shell pm create-user",
         f"adb -s {EMULATOR} shell input keyevent",
         f"adb -s {EMULATOR} shell log -t aes-recorder",
@@ -427,3 +451,124 @@ def test_am_kill_changes_the_device():
     assert not _changes_the_device(["shell", "pidof", "com.example.composefixture"])
     sent_by = [fixture for fixture in rf.FIXTURES if fixture.args == kill]
     assert sent_by and all(fixture.emulator_only for fixture in sent_by)
+
+
+# --- a recorder that reboots its target reboots a listed emulator's transport ------
+
+REBOOTING = [
+    ("adb_devices_offline", rf._offline_window),
+    ("adb_shell_lost_mid_command", rf._lost_mid_command),
+]
+
+
+def _host(monkeypatch, listing: str | list[str], *, running: bool = True) -> list[list[str]]:
+    """adb as a rebooting recorder meets it: ``listing`` for `devices -l` (a list: the next
+    one each time, the last kept), every other call kept and refused, and a shell that is
+    started, never reaches a device, and is still running unless ``running`` is false."""
+    calls: list[list[str]] = []
+    listings = [listing] if isinstance(listing, str) else list(listing)
+
+    def fake_run(cmd, **_kwargs):
+        calls.append(list(cmd))
+        if cmd[1:] == ["devices", "-l"]:
+            text = listings.pop(0) if len(listings) > 1 else listings[0]
+            return subprocess.CompletedProcess(cmd, 0, text, "")
+        raise _AdbReachedError(cmd)
+
+    def fake_popen(cmd, **_kwargs):
+        calls.append(list(cmd))
+        return SimpleNamespace(
+            poll=lambda: None if running else 255,
+            kill=lambda: None,
+            wait=lambda **_k: 255,
+            returncode=255,
+        )
+
+    monkeypatch.setattr(rf.subprocess, "run", fake_run)
+    monkeypatch.setattr(rf.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(rf.time, "sleep", lambda _seconds: None)
+    return calls
+
+
+@pytest.mark.parametrize(("name", "capture"), REBOOTING, ids=[n for n, _ in REBOOTING])
+def test_a_usb_device_listed_as_an_emulator_is_not_rebooted(monkeypatch, tmp_path, name, capture):
+    """The serial guard reads the name alone: a USB row named `emulator-5560` is no
+    emulator, and nothing past the listing is sent to it."""
+    header, phone, *_rest = [
+        line
+        for line in RecordedFixtures(RECORDED_ROOT / "emulator-api35").lines(
+            "adb_devices_handset_first"
+        )
+        if line.strip()
+    ]
+    assert "usb:" in phone
+    renamed = phone.replace(phone.split()[0], "emulator-5560", 1)
+    calls = _host(monkeypatch, f"{header}\n{renamed}\n\n")
+
+    with pytest.raises(rf.CaptureError):
+        capture(tmp_path, "emulator-5560", {})
+
+    assert calls and all(call[1:] == ["devices", "-l"] for call in calls), calls
+
+
+def test_a_recorder_that_waits_before_its_reboot_reboots_by_the_transport(monkeypatch, tmp_path):
+    """adb_shell_lost_mid_command reboots 4 s after it looked: by the transport it was
+    listed on, not its serial, so another emulator that takes the serial meanwhile is not
+    the one rebooted. adb_devices_offline reboots right after its check, by serial, as its
+    manifest says."""
+    capture = rf._lost_mid_command
+    listing = RecordedFixtures(RECORDED_ROOT / "emulator-api35").text("adb_devices_single")
+    found = re.search(r"^(\S+)\s+device .*\btransport_id:(\d+)", listing, re.M)
+    assert found is not None
+    serial, transport = found.groups()
+    calls = _host(monkeypatch, listing)
+
+    with pytest.raises(_AdbReachedError):
+        capture(tmp_path, serial, {})
+
+    reboots = [call for call in calls if "reboot" in call]
+    assert reboots == [["adb", "-t", transport, "reboot"]], calls
+
+
+def _single() -> tuple[str, str, str]:
+    """The recorded one-emulator listing, its serial and its transport id."""
+    listing = RecordedFixtures(RECORDED_ROOT / "emulator-api35").text("adb_devices_single")
+    found = re.search(r"^(\S+)\s+device .*\btransport_id:(\d+)", listing, re.M)
+    assert found is not None
+    return listing, *found.groups()
+
+
+def test_a_shell_that_ended_in_the_wait_is_no_reason_to_reboot(monkeypatch, tmp_path):
+    """A shell that ended before the reboot has lost its device already, or its adb server
+    restarted, which numbers transports from 1 again: nothing is rebooted."""
+    listing, serial, _transport = _single()
+    calls = _host(monkeypatch, listing, running=False)
+
+    with pytest.raises(rf.CaptureError, match="ended before the reboot"):
+        rf._lost_mid_command(tmp_path, serial, {})
+
+    sent = [call for call in calls if "reboot" in call or "wait-for-device" in call]
+    assert sent == [], calls
+
+
+def test_an_emulator_on_another_transport_after_the_wait_is_not_rebooted(monkeypatch, tmp_path):
+    """After the wait the serial is on another transport and a USB device holds the one
+    it was listed on, as a restarted adb server can leave them: nothing is rebooted."""
+    listing, serial, transport = _single()
+    header, phone, *_rest = [
+        line
+        for line in RecordedFixtures(RECORDED_ROOT / "emulator-api35").lines(
+            "adb_devices_handset_first"
+        )
+        if line.strip()
+    ]
+    (row,) = [line for line in listing.splitlines() if line.startswith(f"{serial} ")]
+    phone = re.sub(r"transport_id:\d+", f"transport_id:{transport}", phone)
+    moved = re.sub(r"transport_id:\d+", f"transport_id:{int(transport) + 1}", row)
+    calls = _host(monkeypatch, [listing, f"{header}\n{phone}\n{moved}\n\n"])
+
+    with pytest.raises(rf.CaptureError, match="no longer listed on transport"):
+        rf._lost_mid_command(tmp_path, serial, {})
+
+    sent = [call for call in calls if "reboot" in call or "wait-for-device" in call]
+    assert sent == [], calls

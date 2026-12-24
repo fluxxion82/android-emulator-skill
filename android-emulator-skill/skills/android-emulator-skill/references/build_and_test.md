@@ -74,8 +74,10 @@ detail: what each mode does, what it prints, and how it fails.
 
 `--run` (not with `--test` or `--instrumented`, nor `--suite`) builds the debug variant (or
 `--variant`), installs it, launches it and watches the crash buffer for a bounded window. It
-answers one question: did a Java crash (`AndroidRuntime`) of the app's default-named process
-happen between just before the launch and `--observe` seconds after it (default 30, 3 to 600).
+answers one question: was a Java crash (`AndroidRuntime`) of the app's default-named process
+observed from just before the launch through the window's last read, which begins at or after
+`--observe` seconds after the launch came back or gave up (default 30, 3 to 600)? A crash that
+read takes in counts.
 
 ```bash
 python3 "$SKILL_DIR/scripts/build_and_test.py" --project . --module :app --run
@@ -86,16 +88,31 @@ The device is chosen before Gradle starts: `--serial` exactly as `adb devices` p
 one ready emulator. A phone is used only when named; several emulators and no `--serial` exit
 **1**, none ready exits **3**. A usage error (`--activity` or `--observe` without `--run`, a run
 flag beside `--get-errors`/`--get-warnings`/`--get-log`/`--list-builds`, an `--observe` out of
-range) exits **2** before anything runs or the cache directory is made.
+range) exits **2** before anything runs or the cache directory is made. The device's boot id is
+read then, before Gradle starts, and again before the install, at the window's open and right
+before the launch: a different boot (the device rebooted, or another emulator took its serial
+during the build) stops the run before the install or the launch, exit **3**. Every call on the
+device goes by the transport `adb devices -l` listed it on when it was chosen (`adb -t N`), so a
+device that leaves adb and is listed again, rebooted (seen on an emulator) or replaced on its
+serial, answers none of the run's calls (exit **3**). Several devices listed under the serial
+named exit **1**, and an adb too old to list a transport is refused. Two limits: a network
+device (`adb connect`) that adb reconnects by itself keeps its transport, and an adb server
+restarted during the run numbers transports from 1 again, so a device listed first after it can
+be given the run's. There only the boot checks tell another device apart: the first boot read is
+confirmed by listing the device again on its transport, and nothing is checked in the moment
+between a check and the command after it. A device that goes away while a command runs can be
+said as that command's failure, exit **1** ([known-gaps.md](known-gaps.md)).
 
-The run stops at the first stage that fails, and the answer names it (`stage`):
+A stage runs only once the ones before it succeeded, except that the window runs to its end
+whatever Android answered the launch, or when it gave no answer in time. The stage the answer
+names (`stage`) is the one that decided it, in the order given below the table:
 
 | Stage | What it does | Fails when |
 |---|---|---|
-| `build` | `assemble<Variant>`, asked where the module builds (`--module` saves Gradle a second run) | Gradle fails or times out |
-| `artifact` | the APK that build produced and its `applicationId` | no supported, verified APK (refused, exit 1, with the build id) |
+| `build` | `assemble<Variant>`, with `--module` also asked where the module builds | Gradle fails, or times out (refused, exit 1, naming `ANDROID_EMU_BUILD_TIMEOUT` and the command that prints the partial log) |
+| `artifact` | without `--module`, a second Gradle run asked where the module builds; the APK that build produced and its `applicationId` | that second run fails or times out, or no supported, verified APK (refused, exit 1, with the build id) |
 | `install` | `adb install -r -t` | the tool's own reason, both streams kept |
-| `launch` | the user the launch runs as, the launcher activity (or `--activity`), then `am start -W -S --user U` | no launcher activity (or its lookup failed), Android did not accept the launch, or `am start` did not answer in time (`accepted: null`; the window still runs) |
+| `launch` | the user the launch runs as, the launcher activity (or `--activity`), then `am start -W -S --user U` | no launcher activity (or its lookup failed), Android did not accept the launch, Android accepted it but `am start`'s call did not end 0 (`accepted: true`, with its exit), or whether Android accepted it is not known: `am start` did not answer in time, or ended 255 with no `Status:` or `Error:` line, as adb ends a shell whose device went away (`accepted: null`; the window still runs) |
 | `observe` | one window over the crash buffer, opened before the launch is sent | a Java crash (exit 1), the window could not be opened (nothing is launched), or it could not decide ("unknown") |
 
 - `-S` force-stops the app first, so the launch starts a new process; without it a running app is
@@ -113,8 +130,8 @@ The run stops at the first stage that fails, and the answer names it (`stage`):
   a process that began before the window is tied). With no crash verified, a crash neither ties,
   an unreadable crash record, a read that failed, a different boot at the close, or a final read
   that came too late make the window "unknown", never clean; a verified crash stays `crashed`
-  with those kept as reasons. The answer gives the reasons and how long after the launch it read
-  (`covered_after_launch`).
+  with those kept as reasons. The answer gives the reasons and when its last read began, in
+  seconds after the launch came back (`covered_after_launch`).
 - Clean prints `Run: OK on <serial>: no Java (AndroidRuntime) crash of <app>'s default-named process
   observed from just before the launch to Ns after it; ANRs and native crashes were not assessed
   [build-…]`. That is the whole claim: other processes of the app (`:remote`, custom names) are not
@@ -131,7 +148,8 @@ The run stops at the first stage that fails, and the answer names it (`stage`):
   the answer. If that save fails, the answer and its exit stand; it says `not cached` and prints no
   id and no next step.
 - `--json`: `success`, `stage`, `verdict` (`crashed`/`clean`/`unknown`; `unknown` too for a window
-  that could not be opened; null when the run stopped before the window), `build_id`, `cache_error`, `serial`, `application_id`, `apk`, `artifact` (why no APK was
+  that could not be opened; null when no window was read: the run stopped before it opened,
+  or between its open and the launch), `build_id`, `cache_error`, `serial`, `application_id`, `apk`, `artifact` (why no APK was
   selected), `gradle` (`success`, `runs`, `apk_run`), `install`, `target` (`user`, `uid`), `launch`
   (`attempted`, `requested`, `launcher`, `lookup`, `stopped`, `accepted`, `status`, `reported`,
   `error`, `output`), `observation` (`crashes`, `reasons`, `covered_after_launch`, `pids`,

@@ -353,3 +353,49 @@ def test_gradle_timeout_names_its_mode_and_preserves_the_partial_log(
     flag, build_id = printed_command(payload["remedy"], "build_and_test.py")
     assert flag == "--get-log"
     assert partial.strip() in cache.get_log(build_id)
+
+
+@pytest.mark.parametrize("json_mode", [True, False], ids=["json", "text"])
+def test_a_gradle_timeout_during_run_refuses_as_a_build_s_does(
+    json_mode, *, toolchain, tmp_path, monkeypatch, capsys, recorded_gradle
+):
+    """``--run`` builds first. A build that timed out there refuses as ``build_and_test`` does
+    for a build (B9): it says the timeout, names ``ANDROID_EMU_BUILD_TIMEOUT`` and the command
+    that prints the partial log, and keeps the run's answer. It was a bare ``Run: FAILED at
+    build``, exit 1, with no error and no remedy."""
+    import build_and_test as build_script
+
+    import gradle.builder as builder_mod
+    from common import cli
+    from gradle import BuildResultCache
+
+    partial = recorded_gradle("gradle_build_successful")
+    project = _project(toolchain, tmp_path, Rule(("unused",), stdout=partial))
+    cache = BuildResultCache(cache_dir=str(tmp_path / "cache"))
+    monkeypatch.setattr(build_script, "BuildResultCache", lambda cache_dir=None: cache)
+    monkeypatch.setattr(builder_mod, "BUILD_TIMEOUT", 1)
+    monkeypatch.setattr(build_script, "resolve_run_device", lambda serial: "emulator-0")
+    monkeypatch.setattr(build_script.app_run, "chosen_boot", lambda serial: "boot")
+
+    def time_out(cmd, **kwargs):
+        raise subprocess.TimeoutExpired(cmd, kwargs["timeout"], output=partial, stderr="")
+
+    monkeypatch.setattr(builder_mod.subprocess, "run", time_out)
+    argv = ["--project", str(project), "--run", *(["--json"] if json_mode else [])]
+    with pytest.raises(SystemExit) as stopped:
+        cli.run(build_script.main, argv)
+
+    captured = capsys.readouterr()
+    assert stopped.value.code == 1
+    if json_mode:
+        payload = json.loads(captured.out)
+        error, remedy = payload.get("error", ""), payload.get("remedy", "")
+        assert payload["gradle"]["runs"][0]["timed_out"] is True, payload
+        assert payload["build_id"], payload
+    else:
+        error, remedy = captured.err, captured.err
+    assert "timed out after 1s" in error, captured
+    assert "ANDROID_EMU_BUILD_TIMEOUT" in remedy, captured
+    flag, build_id = printed_command(remedy, "build_and_test.py")
+    assert flag == "--get-log"
+    assert partial.strip() in cache.get_log(build_id)

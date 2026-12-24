@@ -3211,7 +3211,7 @@ V0_9_0_COMMIT = "f9ab727"
 # The entries written in this file, newest first; they sit above the moved ones.
 # A release adds its tag here, and `newest_entry_problems` fails a version that
 # was moved without one.
-RELEASES_WRITTEN_HERE = ["v0.10.0"]
+RELEASES_WRITTEN_HERE = ["v0.11.0", "v0.10.0"]
 
 
 def _release_body(changelog: str, release: str) -> bytes:

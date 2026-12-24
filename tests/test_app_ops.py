@@ -214,6 +214,97 @@ def test_a_phone_named_like_an_emulator_is_used_by_its_serial(adb, serial, usb):
     assert device_utils.resolve_run_device(serial) == serial
 
 
+def test_the_device_chosen_for_a_run_is_bound_to_the_transport_it_was_listed_on(adb):
+    """A device that reconnects, reboots or is replaced on the serial gets another transport
+    id (seen: 145 before a reboot, 148 after), and a call bound to the old one is answered
+    by no device (adb_shell_transport_not_found): so no other device answers the run."""
+    fake = adb(_listing(0, 1))
+    _header, rows = _rows("emulator-api35", "adb_devices_handset_first")
+    (transport,) = re.findall(r"\btransport_id:(\d+)", rows[1])
+
+    serial = device_utils.resolve_run_device(None)
+
+    assert device_utils.build_adb_command("shell", serial, "true") == [
+        "adb",
+        "-t",
+        transport,
+        "shell",
+        "true",
+    ]
+    assert adb_exec.build_command("shell", _serials(2)[0], "true")[1] == "-s"
+    assert fake.calls == [["adb", "devices", "-l"]]
+
+
+def test_a_device_listed_without_a_transport_id_is_not_run_on(adb):
+    """An adb too old to print transport_id leaves a run's calls open to a replacement."""
+    listing = _listing(0, 1)
+    bare = re.sub(r" transport_id:\d+", "", listing.stdout)
+    assert bare != listing.stdout
+    adb(subprocess.CompletedProcess([], 0, bare, ""))
+
+    with pytest.raises(adb_exec.AdbError) as raised:
+        device_utils.resolve_run_device(None)
+
+    assert "transport" in str(raised.value)
+
+
+def _listed_on(listing: subprocess.CompletedProcess, transport: str) -> subprocess.CompletedProcess:
+    moved = re.sub(r"\btransport_id:\d+", f"transport_id:{transport}", listing.stdout)
+    assert moved != listing.stdout
+    return subprocess.CompletedProcess([], 0, moved, "")
+
+
+def test_a_device_listed_on_another_transport_after_its_choice_is_refused(adb):
+    """An adb server restarted after the choice numbers transports from 1 again, and a
+    device listed first after it can hold the run's number: listed again, the chosen
+    serial must be on the number it was chosen on."""
+    first = _listing(0, 1)
+    fake = adb(first, _listed_on(first, "999"))
+    serial = device_utils.resolve_run_device(None)
+
+    with pytest.raises(adb_exec.DeviceNotFoundError) as raised:
+        device_utils.confirm_transport(serial)
+
+    assert serial in str(raised.value) and "999" in str(raised.value)
+    assert fake.calls == [["adb", "devices", "-l"]] * 2
+
+
+def test_a_device_listed_on_its_transport_again_is_confirmed(adb):
+    first = _listing(0, 1)
+    adb(first, first)
+
+    device_utils.confirm_transport(device_utils.resolve_run_device(None))
+
+
+def test_the_first_boot_read_of_a_run_is_confirmed_as_the_chosen_device_s(adb, monkeypatch):
+    from gradle import run as app_run
+
+    first = _listing(0, 1)
+    adb(first, _listed_on(first, "999"))
+    monkeypatch.setattr(app_run.dump_read, "boot_id", lambda serial: "boot")
+    serial = device_utils.resolve_run_device(None)
+
+    with pytest.raises(adb_exec.DeviceNotFoundError):
+        app_run.chosen_boot(serial)
+
+
+def test_a_serial_two_devices_are_listed_under_is_not_chosen_between(adb):
+    """Two rows under one serial (two phones sold with the same one; here the recorded
+    phone's row renamed): adb refuses `-s` for it, and binding either row's transport
+    would choose for the agent."""
+    header, rows = _rows("emulator-api35", "adb_devices_handset_first")
+    serial = rows[1].split()[0]
+    twin = rows[0].replace(rows[0].split()[0], serial, 1)
+    fake = adb(subprocess.CompletedProcess([], 0, "\n".join([header, twin, rows[1]]) + "\n\n", ""))
+
+    with pytest.raises(adb_exec.MultipleDevicesError) as raised:
+        device_utils.resolve_run_device(serial)
+
+    assert serial in str(raised.value)
+    assert adb_exec.target_args(serial) == ["-s", serial]
+    assert fake.calls == [["adb", "devices", "-l"]]
+
+
 def test_a_phone_listed_first_is_passed_over_for_the_one_ready_emulator(adb):
     fake = adb(_listing(0, 1))
 
@@ -525,6 +616,43 @@ def test_a_failed_launch_keeps_the_diagnostic_on_stdout(adb):
     assert result.accepted is False
     assert result.call.returncode == 1 and result.call.stdout == recorded.stdout
     assert result.error.startswith("Activity class {com.android.settings/")
+    assert result.answered is True and result.android_accepted is False
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+def test_a_launch_that_ended_as_adb_ends_a_lost_shell_has_no_known_answer(adb, profile):
+    """Exit 255 with nothing said is how adb ends a shell whose device went away
+    (recorded); `am start` refuses with an `Error:` line and exit 1, so this is no refusal."""
+    adb(_replayed(profile, "adb_shell_lost_mid_command"))
+
+    result = app_ops.launch_activity(SERIAL, "com.android.settings/.Settings")
+
+    assert result.call.returncode == 255 and result.answered is False
+    assert result.accepted is False and result.android_accepted is None
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+def test_status_ok_before_a_lost_shell_s_exit_is_android_accepting_and_adb_failing(adb, profile):
+    """A recorded `Status: ok` answer with the exit adb gives a shell whose device went
+    away (both recorded): adb's client writes a shell's output before its exit status, so
+    Android's answer can come back in a call that failed."""
+    ok = _replayed(profile, "am_start_w_stop_running")
+    assert "Status: ok" in ok.stdout
+    lost = _entry(profile, "adb_shell_lost_mid_command")["exit_status"]
+    adb(subprocess.CompletedProcess([], lost, ok.stdout, ok.stderr))
+
+    result = app_ops.launch_activity(SERIAL, "com.android.settings/.Settings")
+
+    assert result.answered is True and result.android_accepted is True
+    assert result.accepted is False
+
+
+def test_a_launch_that_got_no_result_has_no_known_answer():
+    call = app_ops.AdbCall(["adb"], None, timeout=15.0)
+
+    result = app_ops.LaunchResult("com.android.settings/.Settings", 0, call)
+
+    assert result.answered is False and result.android_accepted is None
 
 
 @pytest.mark.parametrize("profile", PROFILES)

@@ -18,10 +18,14 @@ Two conventions this file enforces:
 
 from __future__ import annotations
 
+import itertools
 import json
+import os
 import re
 import shutil
 import subprocess
+import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -248,6 +252,206 @@ def any_profile(request) -> RecordedFixtures:
     than failing on a fixture that device never recorded.
     """
     return RecordedFixtures(RECORDED_ROOT / request.param)
+
+
+NO_ADB_MESSAGE = "unit tests run without adb (tests/conftest.py, no_adb)"
+
+# The fixtures here that reach a real device. Only a test marked `emulator`
+# may use one, directly or through another fixture: a session fixture is set
+# up before the guard below begins, so the refusal is at collection.
+DEVICE_FIXTURES = ("adb", "live_device", "emulator_only_device")
+
+_REAL_PATH = os.environ.get("PATH", "")
+_RECORD = pytest.StashKey[Path]()
+_RECORDS = itertools.count()
+# The tripwire's directory, once pytest_configure has made and run it.
+TRIPWIRE: list[Path] = []
+
+# The directories some unit tests hand a script as its whole PATH, and the
+# tools that reach a device from them (system_path_refusal).
+SYSTEM_PATH = ("/usr/bin", "/bin")
+DEVICE_TOOLS = ("adb", "fastboot", "emulator")
+
+
+def make_tripwire(directory: Path) -> Path:
+    """An ``adb`` in ``directory`` that refuses, after appending its argv to $NO_ADB_RECORD.
+
+    It runs only shell builtins, so it records whatever PATH its caller left
+    it. A call with no $NO_ADB_RECORD goes to ``directory/stray``, which the
+    end of the session checks.
+    """
+    stray = directory / "stray"
+    script = directory / "adb"
+    script.write_text(
+        "#!/bin/sh\n"
+        f'printf \'%s\\n\' "$*" >> "${{NO_ADB_RECORD:-{stray}}}"\n'
+        f"echo 'error: {NO_ADB_MESSAGE}; mark the test emulator to reach a device' >&2\n"
+        "exit 1\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    return script
+
+
+def tripwire_refusal(directory: Path) -> str | None:
+    """Why the tripwire in ``directory`` cannot guard, or None once it ran and recorded a call.
+
+    A directory mounted noexec takes the chmod and refuses the run, and a
+    PATH lookup then goes on to the real adb. So it is run once, by absolute
+    path and with no PATH at all, before any test. A directory whose path
+    holds the PATH separator is split on PATH, so it is refused first.
+    """
+    if os.pathsep in str(directory):
+        return f"its path holds {os.pathsep!r}, which PATH splits at"
+    probe = directory / "probe"
+    probe.unlink(missing_ok=True)
+    try:
+        ran = subprocess.run(
+            [str(directory / "adb"), "probe"],
+            env={"NO_ADB_RECORD": str(probe)},
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        return f"it could not be run ({error})"
+    recorded = probe.read_text(encoding="utf-8") if probe.exists() else ""
+    probe.unlink(missing_ok=True)
+    if ran.returncode != 1 or recorded != "probe\n" or NO_ADB_MESSAGE not in ran.stderr:
+        return f"it exited {ran.returncode} and recorded {recorded!r}"
+    return None
+
+
+def device_fixture_refusal(item) -> str | None:
+    """Why ``item`` may not run: it uses a device fixture of this file, unmarked."""
+    if item.get_closest_marker("emulator") is not None:
+        return None
+    defs = getattr(getattr(item, "_fixtureinfo", None), "name2fixturedefs", {})
+    used = [
+        name
+        for name in DEVICE_FIXTURES
+        if any(getattr(d.func, "__module__", None) == __name__ for d in defs.get(name, ())[-1:])
+    ]
+    if not used:
+        return None
+    return (
+        f"{item.nodeid} uses {', '.join(used)}, which reach a real device, without "
+        "@pytest.mark.emulator"
+    )
+
+
+def system_path_refusal(items, directories) -> str | None:
+    """Why the unit tests among ``items`` cannot run here: a device tool in ``directories``.
+
+    Some unit tests run a script with PATH set to those directories alone
+    (``/usr/bin:/bin``), past the tripwire, so a distribution's adb there
+    (apt's ``/usr/bin/adb``) would reach the device.
+    """
+    if all(item.get_closest_marker("emulator") is not None for item in items):
+        return None
+    found = [
+        str(Path(directory) / tool)
+        for directory in directories
+        for tool in DEVICE_TOOLS
+        if (Path(directory) / tool).is_file() and os.access(Path(directory) / tool, os.X_OK)
+    ]
+    if not found:
+        return None
+    return (
+        f"{', '.join(found)} can reach a device, and unit tests run scripts with PATH set to "
+        f"{os.pathsep.join(map(str, directories))} alone, past the adb tripwire. Run them where "
+        "no device tool is installed in those directories."
+    )
+
+
+def pytest_configure(config):
+    # Never removed: a child that outlives the session still finds it first on
+    # its PATH, ahead of the real adb. The system's temp cleaner takes it.
+    directory = Path(tempfile.mkdtemp(prefix="no-adb-"))
+    make_tripwire(directory)
+    why = tripwire_refusal(directory)
+    if why is not None:
+        raise pytest.UsageError(
+            f"the adb tripwire in {directory} cannot keep unit tests off a device: {why}. "
+            "Point TMPDIR at a directory that allows running files."
+        )
+    TRIPWIRE[:] = [directory]
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_collection_modifyitems(config, items):
+    """After -m and -k have deselected: what is left is what runs."""
+    refused = [why for item in items if (why := device_fixture_refusal(item))]
+    if (why := system_path_refusal(items, SYSTEM_PATH)) is not None:
+        refused.append(why)
+    if refused:
+        raise pytest.UsageError("\n".join(refused))
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_setup(item):
+    """A unit test runs as CI runs it, where no device answers: its adb is a tripwire.
+
+    The scripts run ``adb`` from PATH, in process and in a child alike, so an
+    ``adb`` first on PATH that refuses, and records what it was asked, keeps
+    an unmarked test off whatever device is attached. It is set here rather
+    than through the test's own monkeypatch, which a test may undo, and
+    before the test's fixtures, so a fixture's call is the test's too. Three
+    specs once passed only because an emulator answered their boot read, and
+    25 more read an attached device's window or listing.
+    """
+    if item.get_closest_marker("emulator") is None and TRIPWIRE:
+        (directory,) = TRIPWIRE
+        record = directory / f"ran-{next(_RECORDS)}"
+        item.stash[_RECORD] = record
+        os.environ["NO_ADB_RECORD"] = str(record)
+        os.environ["PATH"] = f"{directory}{os.pathsep}{_REAL_PATH}"
+    return (yield)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_teardown(item, nextitem):
+    """The test fails if its tripwire was run; a device's transport is no later test's."""
+    try:
+        return (yield)
+    finally:
+        os.environ["PATH"] = _REAL_PATH
+        os.environ.pop("NO_ADB_RECORD", None)
+        bound = sys.modules.get("common.adb_exec")
+        if bound is not None:
+            bound.unbind_transports()
+        record = item.stash.get(_RECORD, None)
+        if record is not None and record.exists():
+            calls = record.read_text(encoding="utf-8").splitlines()
+            record.unlink()
+            pytest.fail(
+                f"this unit test ran adb {calls}, which reaches a real device when one is "
+                "attached; mock the call, or mark the test emulator",
+                pytrace=False,
+            )
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """A call after its test ended (a process that outlived it) fails the session."""
+    for directory in TRIPWIRE:
+        late = sorted(path.name for path in directory.glob("ran-*"))
+        late += ["stray"] if (directory / "stray").exists() else []
+        if late:
+            session.exitstatus = pytest.ExitCode.TESTS_FAILED
+            reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+            if reporter is not None:
+                reporter.write_line(
+                    f"adb was run after its test ended ({', '.join(late)} in {directory}): a "
+                    "process outlived the test that started it",
+                    red=True,
+                )
+
+
+@pytest.fixture
+def no_adb(request) -> Path | None:
+    """This test's record of adb calls (the tripwire's), or None for a test marked emulator."""
+    return request.node.stash.get(_RECORD, None)
 
 
 @pytest.fixture(scope="session")

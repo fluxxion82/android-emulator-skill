@@ -77,6 +77,12 @@ def _texts(root: ET.Element) -> set[str]:
     return {node.get("text") for node in root.iter("node") if node.get("text")}
 
 
+@pytest.fixture(autouse=True)
+def _no_screen_name_from_a_device(monkeypatch):
+    """``analyze_tree`` names the screen from the device's focus; these trees are recorded."""
+    monkeypatch.setattr("screen_mapper.get_current_activity", lambda *_args, **_kwargs: None)
+
+
 @pytest.fixture(params=["emulator-api35", "emulator-api33"])
 def emulator(request) -> RecordedFixtures:
     """Each emulator profile that recorded the capture-behaviour fixtures."""

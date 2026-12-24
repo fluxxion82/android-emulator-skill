@@ -63,6 +63,12 @@ def _fake_result(returncode: int = 0, stdout: str = "", stderr: str = ""):
     return result
 
 
+@pytest.fixture(autouse=True)
+def _no_screen_name_from_a_device(monkeypatch):
+    """``analyze_tree`` names the screen from the device's focus; these trees are recorded."""
+    monkeypatch.setattr("screen_mapper.get_current_activity", lambda *_args, **_kwargs: None)
+
+
 def _analyze(xml: str) -> dict:
     mapper = ScreenMapper()
     return mapper.analyze_tree(ET.fromstring(xml))

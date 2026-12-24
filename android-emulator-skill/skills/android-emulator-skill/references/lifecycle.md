@@ -19,10 +19,11 @@ screen you want to check open and filled in.
   package, by both `processName=` and its `ProcessRecord`) and that `pidof`
   lists that process's pid; that the task's base intent can be sent again and
   names one of `PACKAGE`'s own activities; and that the screen can be
-  captured. Any of these failing is a refusal at stage `precondition`, exit 1,
+  captured, with the focus reading the same before and after the dump. Any
+  of these failing is a refusal at stage `precondition`, exit 1,
   with nothing sent.
 - **HOME**, then the activity record is polled until it is `STOPPED` (about
-  10 s; each read bounded by what is left). The focus leaves the app while it
+  10 s; each read bounded by what is left, and by at least 1 s). The focus leaves the app while it
   is only `PAUSED`, and `am kill` does nothing to a paused app. Not stopped in
   time, its record unreadable, or stopped with its record no longer as it was
   in front (component, task, user, process, pid): stage `stop`, exit 1, not
@@ -41,13 +42,27 @@ screen you want to check open and filled in.
   was started with. Intent matching ignores the flags a launcher adds, so
   they are not sent. A different intent stacks a new activity on the task
   instead of bringing it back, so a base intent with any other field, or a
-  `cmp=` or `cat=` in a shape it does not read, is refused before HOME. Not
+  `cmp=` or `cat=` in a shape it does not read, or an action other than
+  `MAIN`, is refused before HOME, by the field's name, never its value: a
+  deep link's data can carry a token. A field is named only as one of the
+  names Android prints (`act`, `dat`, `typ`, `pkg`, ...); any other part is
+  said as a part that names no field. Not
   accepted: stage `return`, exit 1, with what Android said. No answer in
-  time is the same refusal, said as not knowing whether it was accepted.
+  time is the same refusal, said as not knowing whether it was accepted;
+  so is exit 255 with no `Status:` or `Error:` line, which is how adb ends
+  a shell whose device went away. A `Status: ok` from a call that did not
+  end 0 is the same refusal, said as Android accepting the return.
 - **Back**: the focus is polled until the activity's own window has it,
   for the same user (right after a launch the window line can read `null`;
   an overlay is waited out), the pid is read once, and the screen is captured
-  and compared. A different activity coming back is the answer, exit 0,
+  and compared. The dump counts only when the focus reads the same before
+  and after it: when it moved (an app can hand the activity that came back
+  on to another, a login, say) the wait, the pid read and the capture are
+  made again, up to three captures (each with the screen reader's own
+  retries), and an activity handed on to is the answer below. Still moving
+  after the third: stage `capture`, exit 1, with `came_back` null. The
+  focus is compared by record, task, user and window, the window's own id
+  included. A different activity coming back is the answer, exit 0,
   without a difference (`came_back: "different_activity"`); so is the same
   activity in another task or for another user (`different_instance`).
   Another window still in front after the wait, a capture that fails, or a
@@ -55,10 +70,12 @@ screen you want to check open and filled in.
   that fails here is said (`after_answer: "unknown"`), not refused. The text
   says "back as pid N" only when `pidof` lists that one pid and it did not
   outlive the kill; otherwise it says what `pidof` listed.
-- The device going away is exit 3; from HOME on, the answer carries what was
-  done so far. So does an adb failure of HOME, the kill, the start or a
-  capture (exit 1), with its stage; a read that fails while waiting is an
-  unknown answer, said as such.
+- The device going away is exit 3 when adb says so; from HOME on, the
+  answer carries what was done so far. So does an adb failure of HOME, the
+  kill, the start or a capture (exit 1), with its stage; a read that fails
+  while waiting is an unknown answer, said as such. A command the device
+  goes away under can be said as that command's failure (exit 1;
+  known-gaps.md).
 
 It never force-stops, uninstalls, clears data or a log, or changes a setting.
 
@@ -76,16 +93,17 @@ own. The window's frame (`android:id/...`) is not one.
   description are withheld (`withheld: true`, `text` and `description`
   null); only whether the text changed is said. A password field is a
   control even when empty. One on either screen withholds, on both, every
-  control sharing its class (an `EditText`'s: every field) or its id: which
+  control sharing its class (an `EditText`'s: every field) or its id as
+  dumped (an `android:id/...` one too, though it is not matched by): which
   control is which is a guess, and an id, a class or a place can change
   between the two.
 - Every control of both screens is matched. Each list lists up to 400 in
   screen order; when it is cut, the changed ones are picked first and the
   rest are counted under `truncated`.
 
-It is what the dump shows, not a verdict on the app's state: off-screen
-content, what accessibility does not expose and state no control shows are
-not compared, and "unchanged" means the dump shows the same.
+It is what the dump shows, not a verdict on the app's state: what the dump
+does not hold and state no control shows are not compared, and "unchanged"
+means the dump shows the same.
 
 ## Output
 
@@ -100,17 +118,25 @@ different activity or task coming back is the third line instead.
 (`component`, `record`, `task`, `user`, `window`, `window_user`), `process`
 (`watched`, `before`, `disappeared`, `seconds`, `listed_after_kill`, `after`,
 `after_answer`),
-`stopped` (`state`, `seconds`), `route` (`task`, `intent`, `sent`, `status`,
-`reported`, `brought_to_front`, null when `am start` gave no answer),
+`stopped` (`state`, `seconds`), `route` (`task`, `intent` -- only one it
+would send, one it can send again of `PACKAGE`'s own, else null -- `sent`, `status`,
+`reported`, `brought_to_front` -- true for Android's task-to-front warning whatever followed it, else null when Android's answer is not known),
 `came_back` (`same_record`, `same_activity`, `different_activity`,
 `different_instance`), `difference` (`matched` -- each
 listed control with `before`, `after`, `match`, `uncertain`, `changed` --
 `added`, `removed`, the totals `changed`, `uncertain` and `counts`, and
-`truncated`), `difference_unavailable`, `sent` (every command that changed
-something) and `limits`. A refusal carries the same keys after `error` and
-`remedy`.
+`truncated`), `difference_unavailable`, `sent` (every command sent that can
+change something, in order, whether or not it took effect) and `limits`. A
+refusal carries the same keys after `error` and `remedy`, except an adb
+failure before HOME (the device gone included), which is the plain refusal.
 
 ## Device
 
 Without `--serial`, the one ready emulator; a phone only by its exact serial,
-as `build_and_test.py --run`.
+as `build_and_test.py --run`. Every call goes by the transport `adb devices
+-l` listed the device on when it was chosen (`adb -t N`), so a device that
+leaves adb and is listed again, rebooted or replaced on its serial, answers
+none of them (exit 3), with `--run`'s limits: a network device adb
+reconnects by itself, and an adb server restarted during the run. Its boot id is read before anything else and again right before
+HOME, the kill and the return: a device in another boot is exit 3, and the
+command is not sent.

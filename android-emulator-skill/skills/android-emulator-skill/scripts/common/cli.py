@@ -99,8 +99,10 @@ is not recognised and gets the text form.
 from __future__ import annotations
 
 import argparse
+import codecs
 import contextlib
 import functools
+import io
 import json
 import os
 import shlex
@@ -374,6 +376,11 @@ def _emit(stream, *lines: str) -> None:
     bytes for the interpreter's last flush, which failed and exited 120
     (final review of v0.8.0: a text device-offline refusal, exit 3, did).
     """
+    if stream is None:
+        # A caller's None (the interpreter's own is the null device by now,
+        # _standard_streams): print(file=None) would write to stdout instead,
+        # and None.flush() raised.
+        return
     try:
         for line in lines:
             print(line, file=stream)
@@ -567,6 +574,7 @@ def run(
     """
     args = list(sys.argv[1:] if argv is None else argv)
     json_mode = wants_json(args, json_flags)
+    _standard_streams()
     try:
         sys.exit(main(args))
     except KeyboardInterrupt:
@@ -590,6 +598,68 @@ def run(
         sys.exit(exit_code_for(error))
     except Exception as error:
         _report_defect(error, json_mode=json_mode)
+
+
+def _standard_streams() -> None:
+    """Give the run a stdout and a stderr it can write to, in UTF-8.
+
+    A stream closed before Python started (``2>&-``) is None, and writing to
+    None is not writing nowhere: ``print(file=None)``, a traceback and
+    argparse's usage line all fall back to stdout. With stderr closed, a
+    refusal went to stdout and exited 1, a defect's traceback went to stdout
+    ahead of its ``--json`` answer, and a usage error's usage line went to
+    stdout. Such a stream is the null device for the run, which is what
+    closing it asked for. Then :func:`_write_utf8`.
+    """
+    for name in ("stdout", "stderr"):
+        if getattr(sys, name) is None and getattr(sys, f"__{name}__") is None:
+            # An undecodable filename byte in an argument, said back in a usage
+            # error, must not fail the write nobody will read (exit 1, not 2).
+            null = io.TextIOWrapper(
+                io.FileIO(os.devnull, "w"), encoding="utf-8", errors="backslashreplace"
+            )
+            setattr(sys, name, null)
+    _write_utf8()
+
+
+def _write_utf8() -> None:
+    """Switch the interpreter's own stdout and stderr to UTF-8 where they are not, for good.
+
+    Device text is decoded as UTF-8 whatever the host's locale (adb_exec).
+    Under a locale whose encoding is not UTF-8 -- C with Python's UTF-8 mode
+    and locale coercion off -- stdout raised on a screen's `猫` after every
+    device action was done, and the run ended as a defect; escaping it instead
+    broke ``container.py --get-cached``'s exact content. So the stream is
+    switched to UTF-8, as Python's UTF-8 mode would have opened it (PEP 540),
+    keeping its error handler: ``surrogateescape`` still writes a filename's
+    undecodable byte as it came in.
+
+    Only ``sys.__stdout__`` and ``sys.__stderr__`` are switched, and they are
+    not switched back: the process writes UTF-8 from here on. A stream a
+    caller installed in their place (a test's capture, in process) is the
+    caller's, and is left as it is. Putting a switched stream back after the
+    run was tried and dropped: it needed a registry, a lock and a count for
+    runs that overlap in one process, and each review found another way for
+    the restore to block or fail (v0.11.0 review, rounds 13-15). Switching is
+    idempotent, so two runs that overlap need nothing of each other.
+    """
+    for stream, own in ((sys.stdout, sys.__stdout__), (sys.stderr, sys.__stderr__)):
+        if stream is None or stream is not own:
+            continue
+        encoding = getattr(stream, "encoding", None)
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None or not isinstance(encoding, str) or _is_utf8(encoding):
+            continue
+        errors = getattr(stream, "errors", None) or "strict"
+        with contextlib.suppress(OSError, ValueError):
+            reconfigure(encoding="utf-8", errors=errors)
+
+
+def _is_utf8(encoding: str) -> bool:
+    try:
+        return codecs.lookup(encoding).name == "utf-8"
+    except LookupError:
+        return False
 
 
 def _safe_str(error: BaseException) -> str:

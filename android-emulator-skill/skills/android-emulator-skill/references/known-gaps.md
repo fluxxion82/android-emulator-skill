@@ -87,6 +87,41 @@ SKILL.md's **Failures** section.
   recorded for an unflavored and a one-dimension flavored variant on AGP
   8.13.2; any other layout is not guessed at, so its run is refused as no
   test results rather than read from somewhere it did not clean.
+- `build_and_test --run` watches the app's default-named process only (a
+  process named as the `applicationId`; `:remote` and custom names are not
+  watched), and only for Java (`AndroidRuntime`) crashes: ANRs and native
+  crashes are not assessed. The device is probed between reads, so a
+  reconnect between two probes can go unseen, and a run during a user switch
+  can hang until the launch's bound. Like every logcat read here, it is what
+  logd delivered, never a certificate that the window is complete (the
+  capture item above). Its calls, and `lifecycle.py`'s, go by the
+  transport adb listed the device on when it was chosen, so a device listed
+  again (rebooted, or replaced on the serial) answers none of them. A
+  network device adb reconnects by itself keeps its transport, and an adb
+  server restarted during a run numbers transports from 1 again, so a
+  device listed first after it can be given the run's: there only the boot
+  checks tell another device apart. The first is confirmed by listing the
+  device again on its transport, so a replacement that takes both its serial
+  and its number before that listing is not seen, and nothing is checked
+  between a check and the command after it. Details in
+  [build_and_test.md](build_and_test.md).
+- A device that goes away while a command runs can be said as that
+  command's failure (exit 1), not as a lost device (exit 3): adb ends a
+  shell 255 and says nothing (`adb_shell_lost_mid_command`, recorded on API
+  33 and 35), `exec-out` ends 0 with what it had copied, and an install can
+  say only that its copy failed. A call after it on the transport is
+  refused (exit 3); the one that was running says only that it failed. A
+  launch or a return that ends so is said as not knowing whether Android
+  accepted it, unless Android's `Status: ok` came back first: then it is
+  said as accepted, with the call's failure (still exit 1).
+- `lifecycle.py` covers process death only: rotation, don't-keep-activities,
+  trim-memory, Doze and standby buckets are not driven. It watches the
+  default-named process, returns by the task's base intent only (a task whose
+  intent it cannot send again is refused), and compares what the
+  accessibility dump holds: what the dump does not hold, and state no
+  control shows, is not compared, and the text of every control that shares
+  a password field's class or id is withheld. Details in
+  [lifecycle.md](lifecycle.md).
 
 - Writing the clipboard. No adb route sets clipboard text on any modern
   Android:
@@ -109,3 +144,8 @@ Removed rather than repaired: `clipboard.py`, in v0.6.0. Its surviving code
 path called `service call clipboard 1` with the pre-Android-10 signature and
 always failed, and writing the clipboard is not reachable from adb (above), so
 the script could not be made to do what it advertised.
+- Output a script still holds in stdout's buffer when it ends, for a pipe
+  whose reader has already gone (`script | head -1`), fails the interpreter's
+  own last flush, and the script exits 120 whether it returned or was
+  interrupted. A refusal is flushed as it is written, so it keeps its exit
+  status.

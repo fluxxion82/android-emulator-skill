@@ -70,6 +70,9 @@ class Control:
         description: The content description, or None when withheld.
         checked: ``checked``, or None when it is neither literal.
         selected: ``selected``, or None when it is neither literal.
+        dumped_id: The ``resource-id`` as dumped, framework ids included (``""``
+            when none): what the password rule ties controls by. Matching uses
+            ``resource_id`` alone.
     """
 
     resource_id: str | None
@@ -81,6 +84,7 @@ class Control:
     checked: bool | None
     selected: bool | None
     _digest: str = field(default="", repr=False, compare=False)
+    dumped_id: str = field(default="", repr=False, compare=False)
 
     @property
     def key(self) -> str:
@@ -106,6 +110,7 @@ class Control:
             self.checked,
             self.selected,
             self._digest,
+            self.dumped_id,
         )
 
     def to_json(self) -> dict:
@@ -157,6 +162,7 @@ def _all_controls(hierarchy: Mapping, package: str) -> list[Control]:
             _flag(attributes.get("checked")),
             _flag(attributes.get("selected")),
             hashlib.sha256(text.encode("utf-8")).hexdigest(),
+            resource_id,
         )
         found.append(control.withhold() if attributes.get("password") == "true" else control)
     return found
@@ -285,7 +291,7 @@ def _bounded(matched: list[Matched], added: list[Control], removed: list[Control
 
 
 def _secret(control: Control, classes: set[str], ids: set[str]) -> bool:
-    return control.class_name in classes or control.resource_id in ids
+    return control.class_name in classes or control.dumped_id in ids
 
 
 def compare(before: Mapping, after: Mapping, package: str) -> ScreenDifference:
@@ -295,10 +301,11 @@ def compare(before: Mapping, after: Mapping, package: str) -> ScreenDifference:
     # control is put before it. A password field on either screen withholds,
     # on both, every control that could be taken for it: each one sharing its
     # class (all a place is matched by, and what an id that changed leaves)
-    # and each one sharing its id (what a class that changed leaves).
+    # and each one sharing its id (what a class that changed leaves) -- the id
+    # as dumped: a framework id is not matched by, but still names both halves.
     passwords = [c for c in (*first, *second) if c.withheld]
     classes = {c.class_name for c in passwords}
-    ids = {c.resource_id for c in passwords if c.resource_id is not None}
+    ids = {c.dumped_id for c in passwords if c.dumped_id}
     first = [c.withhold() if _secret(c, classes, ids) else c for c in first]
     second = [c.withhold() if _secret(c, classes, ids) else c for c in second]
     earlier, later = _grouped(first), _grouped(second)

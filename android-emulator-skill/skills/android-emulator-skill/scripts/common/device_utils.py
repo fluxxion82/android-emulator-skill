@@ -85,7 +85,9 @@ from .adb_exec import (
     DeviceUnauthorizedError,
     MultipleDevicesError,
     SerialRequiredError,
+    bind_transport,
     run_adb,
+    target_args,
 )
 from .hierarchy import capture_hierarchy_dict
 
@@ -154,11 +156,8 @@ def build_adb_command(
         cmd = build_adb_command("install", "emulator-5554", "-r", "/path/to/app.apk")
         # Returns: ["adb", "-s", "emulator-5554", "install", "-r", "/path/to/app.apk"]
     """
-    cmd = ["adb"]
-
-    # Add device targeting if specified
-    if serial:
-        cmd.extend(["-s", serial])
+    # A serial bound to its transport (adb_exec.bind_transport) is named by that.
+    cmd = ["adb", *target_args(serial)]
 
     # Add operation
     cmd.append(operation)
@@ -241,12 +240,69 @@ def get_connected_devices() -> list:
 
                 device_type = "emulator" if is_emulator(serial, parts[2:]) else "device"
 
-                devices.append({"serial": serial, "state": state, "type": device_type})
+                transports = [
+                    p.split(":", 1)[1] for p in parts[2:] if p.startswith("transport_id:")
+                ]
+                devices.append(
+                    {
+                        "serial": serial,
+                        "state": state,
+                        "type": device_type,
+                        "transport_id": transports[0] if len(transports) == 1 else None,
+                    }
+                )
 
         return devices
 
     except AdbCommandError as e:
         raise RuntimeError(f"Failed to list devices: {e}") from e
+
+
+def _bound(device: dict) -> str:
+    """``device``'s serial, its later calls bound to the transport it was listed on.
+
+    Raises:
+        AdbError: The row names no transport id (adb before 1.0.40), so a
+            replacement on the serial could answer the run.
+    """
+    serial, transport = device["serial"], device["transport_id"]
+    if not transport or not transport.isdigit():
+        raise AdbError(
+            f"`adb devices -l` names no transport id for {serial}, so the run's calls cannot be "
+            "bound to this device and a replacement on its serial could answer them.",
+            remedy="Update the Android SDK platform-tools, then run again.",
+        )
+    bind_transport(serial, transport)
+    return serial
+
+
+def confirm_transport(serial: str) -> None:
+    """Raise unless ``adb devices -l`` still lists ``serial`` on the transport it is bound to.
+
+    Called right after a run's first boot read, so the boot every later check
+    compares with is the chosen device's: an adb server restarted between the
+    choice and that read numbers transports from 1 again, and a device listed
+    first after it could hold the run's number. A serial bound to no
+    transport is not asked about.
+
+    Raises:
+        DeviceNotFoundError: The serial is listed on another transport, or
+            on none (exit 3).
+    """
+    bound = target_args(serial)
+    if bound[:1] != ["-t"]:
+        return
+    listed = [d["transport_id"] for d in get_connected_devices() if d["serial"] == serial]
+    if listed == [bound[1]]:
+        return
+    remedy = f"Check which device is {serial} now (`adb devices -l`), then run again."
+    now = ", ".join(str(t) for t in listed) if listed else "none"
+    raise DeviceNotFoundError(
+        f"{serial} was chosen on transport {bound[1]} and is listed on {now} now (the adb "
+        f"server restarted, or the device left and came back), so its boot was not taken as "
+        f"the run's. {remedy}",
+        remedy=remedy,
+    )
 
 
 def get_default_device() -> str | None:
@@ -412,7 +468,8 @@ def resolve_run_device(identifier: str | None) -> str:
             (exit 3).
         DeviceOfflineError, DeviceUnauthorizedError: The named device is in
             that state (exit 3).
-        MultipleDevicesError: Several emulators are ready (exit 1).
+        MultipleDevicesError: Several emulators are ready, or several devices are
+            listed under the serial named (exit 1).
         SerialRequiredError: Only phones are ready (exit 1).
     """
     devices = get_connected_devices()
@@ -426,9 +483,16 @@ def resolve_run_device(identifier: str | None) -> str:
                 f"exactly as `adb devices` prints it. {choose}",
                 remedy=choose,
             )
+        if len(named) > 1:
+            remedy = f"Disconnect all but one of them, then run again: adb itself refuses -s {identifier}."
+            raise MultipleDevicesError(
+                f"{len(named)} devices are listed as {identifier}, so --serial names none of "
+                f"them. {remedy}",
+                remedy=remedy,
+            )
         state = named[0]["state"]
         if state == "device":
-            return identifier
+            return _bound(named[0])
         if state == "offline":
             remedy = (
                 "Reconnect it, or restart the adb server with "
@@ -446,12 +510,13 @@ def resolve_run_device(identifier: str | None) -> str:
             f"Device {identifier} is attached in state {state!r}, not ready. {choose}",
             remedy=choose,
         )
-    emulators = [d["serial"] for d in devices if d["state"] == "device" and d["type"] == "emulator"]
+    emulators = [d for d in devices if d["state"] == "device" and d["type"] == "emulator"]
     if len(emulators) == 1:
-        return emulators[0]
+        return _bound(emulators[0])
     if len(emulators) > 1:
         raise MultipleDevicesError(
-            f"More than one emulator is ready ({', '.join(emulators)}), and this runs on one. "
+            f"More than one emulator is ready ({', '.join(d['serial'] for d in emulators)}), "
+            "and this runs on one. "
             f"{choose}",
             remedy=choose,
         )
