@@ -854,6 +854,7 @@ TYPED_USAGE_ERRORS: dict[str, tuple[str, ...]] = {
     "emulator_shutdown.py": ("--timeout", "soon"),
     "gesture.py": ("--swipe", "sideways"),
     "keyboard.py": ("--count", "many"),
+    "lifecycle.py": ("--process-death", "not/a.package"),
     "location.py": ("--lat", "north"),
     "log_monitor.py": ("--severity", "loud"),
     "navigator.py": ("--max-scrolls", "0"),

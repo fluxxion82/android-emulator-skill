@@ -6310,6 +6310,72 @@ def _lifecycle_task_without_category(_scratch: Path, serial: str, extra: dict) -
     return recents
 
 
+# The scaffold's android:label (tests/fixtures/scaffold/compose/app/src/main/
+# AndroidManifest.xml): the text of its icon on the launcher.
+_COMPOSE_LABEL = "ComposeFixture"
+
+
+def _launcher_icon(screen: str) -> dict[str, str] | None:
+    """A clickable node of the launcher's labelled with the scaffold's name, or None."""
+    root = ET.fromstring(_trim_hierarchy(screen))
+    for node in root.iter("node"):
+        if (
+            node.get("text") == _COMPOSE_LABEL
+            and node.get("clickable") == "true"
+            and node.get("package", "") != COMPOSE_PACKAGE
+        ):
+            return dict(node.attrib)
+    return None
+
+
+def _lifecycle_task_from_launcher_icon(_scratch: Path, serial: str, extra: dict) -> Capture:
+    """The recent tasks with the scaffold's task in front, started by tapping its icon.
+
+    A launcher adds its own flags to the intent it sends; this is what one
+    left in the task's ``intent=`` line, read while the task is in front, the
+    way `lifecycle.py` reads it before sending the app home.
+    """
+    _scaffold_installed(serial)
+    _run(_COMPOSE_FORCE_STOP, serial)
+    run = _ProcessDeath(serial, ())
+    _run(_KEY_HOME, serial)
+    time.sleep(2)
+    size = _BOUNDS_RE.search(run.dump().text)
+    if size is None:
+        raise CaptureError("the home screen's dump has no bounds")
+    width, height = int(size.group(3)), int(size.group(4))
+    icon = None
+    for _ in range(3):
+        swipe = [str(width // 2), str(height * 4 // 5), str(width // 2), str(height // 5)]
+        _run(["shell", "input", "swipe", *swipe, "300"], serial)
+        time.sleep(2)
+        icon = _launcher_icon(run.dump().text)
+        if icon is not None:
+            break
+    if icon is None:
+        raise CaptureError(f"no launcher icon labelled {_COMPOSE_LABEL!r} after three swipes up")
+    x, y = _centre(icon["bounds"])
+    _run(["shell", "input", "tap", x, y], serial)
+    focus = run.await_focus(_DEFAULT_ACTIVITY, "after the icon's tap")
+    recents = _run(_RECENTS, serial)
+    record, component = _focused_app(focus.text) or ("", "")
+    intent = _task_intent(recents.text)
+    if intent is None or f"cat=[{_LAUNCHER_CATEGORY}]" not in intent:
+        raise CaptureError(f"the tapped task's intent is not a launcher's: {intent!r}")
+    facts = {
+        "icon": {key: icon.get(key, "") for key in ("text", "content-desc", "bounds", "package")},
+        "focused_record": record,
+        "focused_component": component,
+        "task_intent": intent,
+    }
+    _stash_text_twins(
+        "lifecycle_recents_after_launcher_icon",
+        {"lifecycle_focus_after_launcher_icon": (focus, facts)},
+    )
+    extra.update(facts)
+    return recents
+
+
 def _lifecycle_steps(start_intent: tuple[str, ...], *, paused_kill: bool = False) -> str:
     """The manifest's account of what :func:`_killed_state_screen` does before the kill."""
     return (
@@ -11493,6 +11559,40 @@ FIXTURES: list[Fixture] = [
             ),
         )
     ],
+    Fixture(
+        name="lifecycle_recents_after_launcher_icon",
+        emulator_only=True,
+        args=_RECENTS,
+        command=(
+            f"adb install {SCAFFOLD_APK} (neither fixture package installed); "
+            f"adb shell am force-stop {COMPOSE_PACKAGE}; adb shell input keyevent KEYCODE_HOME; "
+            "adb shell input swipe up the middle of the screen until the launcher shows a "
+            f"clickable node labelled {_COMPOSE_LABEL!r}; adb shell input tap at its centre; "
+            "the focus lines until they name the scaffold's launcher activity; "
+            "adb shell dumpsys activity recents"
+        ),
+        description=(
+            "The recent tasks with the scaffold's task in front, started by a tap on its "
+            "launcher icon: the `intent=` line a real launcher's intent leaves, flags "
+            "included, read before any HOME."
+        ),
+        capture_with=_lifecycle_task_from_launcher_icon,
+        timeout=900,
+        teardown=[_COMPOSE_FORCE_STOP, _KEY_HOME],
+    ),
+    Fixture(
+        name="lifecycle_focus_after_launcher_icon",
+        emulator_only=True,
+        args=_FOCUS_LINES,
+        command=(
+            "recorded in lifecycle_recents_after_launcher_icon's run: the focus lines "
+            "after the icon's tap"
+        ),
+        description="The focus lines after the scaffold was started from its launcher icon.",
+        capture_with=_text_twin(
+            "lifecycle_focus_after_launcher_icon", "lifecycle_recents_after_launcher_icon"
+        ),
+    ),
 ]
 
 

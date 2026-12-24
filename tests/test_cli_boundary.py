@@ -97,6 +97,7 @@ EXPECTED_SCRIPTS: frozenset[str] = frozenset(
         "gesture.py",
         "keyboard.py",
         "localization_audit.py",
+        "lifecycle.py",
         "location.py",
         "log_monitor.py",
         "logs.py",
@@ -125,9 +126,9 @@ def _tree(relative: str) -> ast.Module:
 
 
 def test_the_enumeration_is_every_script_on_disk():
-    """32 names, and exactly the 32 that exist -- in both directions."""
+    """33 names, and exactly the 33 that exist -- in both directions."""
     on_disk = frozenset(path.name for path in SCRIPTS.glob("*.py"))
-    assert len(EXPECTED_SCRIPTS) == 32
+    assert len(EXPECTED_SCRIPTS) == 33
     assert on_disk == EXPECTED_SCRIPTS, (
         f"scripts on disk but not enumerated: {sorted(on_disk - EXPECTED_SCRIPTS)}; "
         f"enumerated but missing: {sorted(EXPECTED_SCRIPTS - on_disk)}. A new script "

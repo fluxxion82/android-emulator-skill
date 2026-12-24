@@ -800,7 +800,7 @@ def site_fragments(measured: dict) -> dict[str, str]:
     share = walk["percent_of_raw_dump"]["screen_mapper"]
     return {
         "which agents": (
-            '    <p class="lede">A skill of 33 scripts wrapping <code>adb</code>, '
+            '    <p class="lede">A skill of 34 scripts wrapping <code>adb</code>, '
             "<code>uiautomator</code>, <code>avdmanager</code>, and the Gradle wrapper behind "
             "commands that find things on the screen by name and answer in a few lines. "
             f"It installs as a plugin in {_names(labels)}.</p>\n"
